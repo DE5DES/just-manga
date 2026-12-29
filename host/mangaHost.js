@@ -287,6 +287,20 @@ export function registerMangaHost(services) {
       return await nativeEngine.clearCache()
     },
 
+    async loadState() {
+      if (Platform.OS === 'android' && nativeEngine?.loadAppState) {
+        return await nativeEngine.loadAppState()
+      }
+      return ''
+    },
+
+    async saveState(payload) {
+      if (Platform.OS === 'android' && nativeEngine?.saveAppState) {
+        return await nativeEngine.saveAppState(String(payload || ''))
+      }
+      return JSON.stringify({ saved: false })
+    },
+
     async scrapeBangumi(seriesId, rawTitle) {
       const cleaned = cleanKeyword(rawTitle) || String(rawTitle || '').trim()
       if (!cleaned) {

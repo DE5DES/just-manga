@@ -1,7 +1,7 @@
 namespace app
 
-pub const APP_VERSION: str = "2026.12.29-1025Z"
-pub const APP_VERSION_CODE: u64 = 29975665
+pub const APP_VERSION: str = "2026.12.29-2310Z"
+pub const APP_VERSION_CODE: u64 = 29976430
 
 @derive(Copy, Eq, std.Json)
 pub enum ReadMode {
@@ -74,6 +74,11 @@ pub struct ChapterLoadedEvent {
     pageCount: u64 = 0
     page: u64 = 0
     openMs: f64 = 0.0
+}
+
+@derive(Eq, std.Json)
+pub struct BoundaryStepEvent {
+    delta: i64 = 0
 }
 
 @derive(Eq, std.Json)
@@ -402,10 +407,11 @@ pub fn format_genres_editorial(raw: str) -> str {
     trimmed.replace(", ", " · ").replace(",", " · ")
 }
 
-pub fn clamp_scrub_page(start_page: u64, delta_x: f32, track_w: f32, total: u64) -> u64 {
+pub fn clamp_scrub_page(start_page: u64, delta_x: f32, track_w: f32, total: u64, rtl: bool) -> u64 {
     if total <= 1 || track_w <= 1.0 { return 0 }
     let max_idx = (total - 1).to_f32()
-    let delta_pages = (delta_x / track_w) * max_idx
+    let signed_dx = if rtl { -delta_x } else { delta_x }
+    let delta_pages = (signed_dx / track_w) * max_idx
     let raw = start_page.to_f32() + delta_pages + 0.5
     if raw <= 0.0 {
         0
@@ -414,4 +420,12 @@ pub fn clamp_scrub_page(start_page: u64, delta_x: f32, track_w: f32, total: u64)
     } else {
         raw.to_u64()
     }
+}
+
+pub fn shorten_dir_label(path: str) -> str {
+    let prefix = "/storage/emulated/0/"
+    if path.starts_with(prefix) && path.len() > prefix.len() {
+        return path[prefix.len()..path.len()].clone()
+    }
+    path.clone()
 }

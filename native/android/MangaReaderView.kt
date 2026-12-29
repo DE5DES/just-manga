@@ -4,9 +4,13 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.util.TypedValue
 import android.view.GestureDetector
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -14,6 +18,8 @@ import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
@@ -33,6 +39,16 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
   private var readingMode: String = "webtoon"
   private var initialPage: Int = 0
   private var lastJumpNonce: Int = 0
+  private var hasNextChapter: Boolean = false
+  private var nextChapterTitle: String = ""
+  private var hasPrevChapter: Boolean = false
+  private var lastBoundaryEmitMs: Long = 0L
+
+  // Boundary overscroll tracking for paged RTL/LTR seamless next/prev chapter switch
+  private var pagedDownX: Float = 0f
+  private var pagedDownY: Float = 0f
+  private var pagedDownPage: Int = -1
+  private var pagedMultiTouch: Boolean = false
 
   @Volatile
   private var source: MangaPageSource? = null
@@ -122,8 +138,43 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
           }
         }
       }
+    } else if (pagedView != null) {
+      when (ev.actionMasked) {
+        MotionEvent.ACTION_DOWN -> {
+          pagedDownX = ev.x
+          pagedDownY = ev.y
+          pagedDownPage = currentPage
+          pagedMultiTouch = false
+        }
+        MotionEvent.ACTION_POINTER_DOWN -> {
+          pagedMultiTouch = true
+        }
+        MotionEvent.ACTION_UP -> {
+          val src = source
+          if (!pagedMultiTouch && src != null && src.pageCount > 0 && currentPage == pagedDownPage && !isCurrentPagedViewZoomed()) {
+            val dx = ev.x - pagedDownX
+            val dy = ev.y - pagedDownY
+            val threshold = (width * 0.17f).coerceAtLeast(120f)
+            if (kotlin.math.abs(dx) >= threshold && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.35f) {
+              val wantsNext = if (readingMode == "rtl") dx > 0f else dx < 0f
+              if (wantsNext && currentPage >= src.pageCount - 1) {
+                emitBoundaryStep(+1)
+              } else if (!wantsNext && currentPage <= 0) {
+                emitBoundaryStep(-1)
+              }
+            }
+          }
+        }
+      }
     }
     return super.dispatchTouchEvent(ev)
+  }
+
+  private fun isCurrentPagedViewZoomed(): Boolean {
+    val pager = pagedView ?: return false
+    val rv = pager.getChildAt(0) as? RecyclerView ?: return false
+    val holder = rv.findViewHolderForAdapterPosition(pager.currentItem) as? PagedHolder
+    return holder?.pageView?.isZoomed() == true
   }
 
   private fun applyWebtoonZoom(nextScale: Float, focusX: Float, focusY: Float) {
@@ -181,6 +232,9 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
   private var pendingInitialPage: Int? = null
   private var pendingJumpPage: Int? = null
   private var pendingJumpNonce: Int = 0
+  private var pendingHasNext: Boolean? = null
+  private var pendingNextTitle: String? = null
+  private var pendingHasPrev: Boolean? = null
 
   fun queueChapterPath(path: String) {
     pendingChapterPath = path
@@ -201,7 +255,34 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
     }
   }
 
+  fun queueHasNextChapter(v: Boolean) {
+    pendingHasNext = v
+  }
+
+  fun queueNextChapterTitle(t: String) {
+    pendingNextTitle = t
+  }
+
+  fun queueHasPrevChapter(v: Boolean) {
+    pendingHasPrev = v
+  }
+
   fun commitProps() {
+    var footerChanged = false
+    pendingHasNext?.let {
+      if (it != hasNextChapter) footerChanged = true
+      hasNextChapter = it
+      pendingHasNext = null
+    }
+    pendingNextTitle?.let {
+      if (it != nextChapterTitle) footerChanged = true
+      nextChapterTitle = it
+      pendingNextTitle = null
+    }
+    pendingHasPrev?.let {
+      hasPrevChapter = it
+      pendingHasPrev = null
+    }
     pendingInitialPage?.let {
       initialPage = it
       pendingInitialPage = null
@@ -243,6 +324,11 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
       if (src != null) {
         rebuildReaderUi(src, currentPage)
       }
+    } else if (footerChanged && readingMode == "webtoon") {
+      val src = source
+      if (src != null) {
+        webtoonList?.adapter?.notifyItemChanged(src.pageCount)
+      }
     }
 
     val jp = pendingJumpPage
@@ -260,9 +346,25 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
     if (src.pageCount <= 0) return
     if (readingMode == "webtoon") {
       val list = webtoonList ?: return
+      if (delta > 0 && !list.canScrollVertically(1)) {
+        emitBoundaryStep(+1)
+        return
+      }
+      if (delta < 0 && !list.canScrollVertically(-1)) {
+        emitBoundaryStep(-1)
+        return
+      }
       val scrollStep = (height * 0.82f).toInt().coerceAtLeast(240)
       list.smoothScrollBy(0, if (delta > 0) scrollStep else -scrollStep)
     } else {
+      if (delta > 0 && currentPage >= src.pageCount - 1) {
+        emitBoundaryStep(+1)
+        return
+      }
+      if (delta < 0 && currentPage <= 0) {
+        emitBoundaryStep(-1)
+        return
+      }
       val target = (currentPage + delta).coerceIn(0, src.pageCount - 1)
       if (target != currentPage) {
         jumpToPage(target, smooth = true)
@@ -338,8 +440,10 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
             val lm = recyclerView.layoutManager as? LinearLayoutManager ?: return
             val first = lm.findFirstVisibleItemPosition()
             val last = lm.findLastVisibleItemPosition()
-            if (first >= 0) {
-              val focus = if (last >= first) (first + last) / 2 else first
+            if (first >= 0 && src.pageCount > 0) {
+              val clampedFirst = first.coerceAtMost(src.pageCount - 1)
+              val clampedLast = last.coerceAtMost(src.pageCount - 1)
+              val focus = if (clampedLast >= clampedFirst) (clampedFirst + clampedLast) / 2 else clampedFirst
               if (focus != currentPage) {
                 currentPage = focus
                 val (w, h) = decodeTargetSize()
@@ -481,10 +585,82 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
     var boundPage: Int = -1
   }
 
-  private inner class WebtoonAdapter(private val src: MangaPageSource) : RecyclerView.Adapter<WebtoonHolder>() {
-    override fun getItemCount(): Int = src.pageCount
+  private inner class WebtoonFooterHolder(
+    root: LinearLayout,
+    val kickerView: TextView,
+    val titleView: TextView,
+    val actionBtn: TextView,
+  ) : RecyclerView.ViewHolder(root)
 
-    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): WebtoonHolder {
+  private inner class WebtoonAdapter(private val src: MangaPageSource) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+    private val TYPE_PAGE = 0
+    private val TYPE_FOOTER = 1
+
+    override fun getItemCount(): Int = src.pageCount + 1
+
+    override fun getItemViewType(position: Int): Int = if (position < src.pageCount) TYPE_PAGE else TYPE_FOOTER
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+      if (viewType == TYPE_FOOTER) {
+        val dp = resources.displayMetrics.density
+        val root = LinearLayout(parent.context).apply {
+          orientation = LinearLayout.VERTICAL
+          gravity = Gravity.CENTER_HORIZONTAL
+          setBackgroundColor(Color.parseColor("#08080A"))
+          setPadding((24 * dp).toInt(), (42 * dp).toInt(), (24 * dp).toInt(), (64 * dp).toInt())
+          layoutParams = RecyclerView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+          )
+        }
+        val rule = View(parent.context).apply {
+          setBackgroundColor(Color.parseColor("#26FFFFFF"))
+          layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            (1 * dp).toInt().coerceAtLeast(1),
+          ).apply {
+            bottomMargin = (28 * dp).toInt()
+          }
+        }
+        val kicker = TextView(parent.context).apply {
+          setTextColor(Color.parseColor("#6D6B67"))
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+          gravity = Gravity.CENTER
+          layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+          ).apply {
+            bottomMargin = (8 * dp).toInt()
+          }
+        }
+        val title = TextView(parent.context).apply {
+          setTextColor(Color.parseColor("#F4F2EE"))
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+          gravity = Gravity.CENTER
+          layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+          ).apply {
+            bottomMargin = (20 * dp).toInt()
+          }
+        }
+        val btn = TextView(parent.context).apply {
+          setTextColor(Color.parseColor("#F4F2EE"))
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+          gravity = Gravity.CENTER
+          setPadding((26 * dp).toInt(), (13 * dp).toInt(), (26 * dp).toInt(), (13 * dp).toInt())
+          layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+          )
+        }
+        root.addView(rule)
+        root.addView(kicker)
+        root.addView(title)
+        root.addView(btn)
+        return WebtoonFooterHolder(root, kicker, title, btn)
+      }
+
       val iv = ImageView(parent.context).apply {
         scaleType = ImageView.ScaleType.FIT_XY
         adjustViewBounds = false
@@ -497,7 +673,33 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
       return WebtoonHolder(iv)
     }
 
-    override fun onBindViewHolder(holder: WebtoonHolder, position: Int) {
+    override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+      if (holder is WebtoonFooterHolder) {
+        val dp = resources.displayMetrics.density
+        if (hasNextChapter) {
+          holder.kickerView.text = "本卷已读完"
+          holder.titleView.text = if (nextChapterTitle.isNotBlank()) nextChapterTitle else "下一卷"
+          holder.titleView.visibility = View.VISIBLE
+          holder.actionBtn.text = "继续阅读下一卷  →"
+          holder.actionBtn.background = GradientDrawable().apply {
+            setColor(Color.parseColor("#E11D2E"))
+            cornerRadius = 4f * dp
+          }
+          holder.actionBtn.setOnClickListener { emitBoundaryStep(+1) }
+        } else {
+          holder.kickerView.text = "已是最后一卷"
+          holder.titleView.visibility = View.GONE
+          holder.actionBtn.text = "返回目录"
+          holder.actionBtn.background = GradientDrawable().apply {
+            setColor(Color.parseColor("#18181D"))
+            setStroke((1 * dp).toInt().coerceAtLeast(1), Color.parseColor("#33FFFFFF"))
+            cornerRadius = 4f * dp
+          }
+          holder.actionBtn.setOnClickListener { emitBoundaryStep(0) }
+        }
+        return
+      }
+      if (holder !is WebtoonHolder) return
       holder.boundPage = position
       val screenW = (if (width > 0) width else resources.displayMetrics.widthPixels).coerceAtLeast(720)
       val estAspect = MangaPagePipeline.getAspectRatio(src, position).coerceIn(0.15f, 4.0f)
@@ -574,6 +776,18 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
       putInt("pageCount", pageCount)
       putInt("page", page)
       putDouble("openMs", openMs.toDouble())
+    })
+  }
+
+  private fun emitBoundaryStep(delta: Int) {
+    val now = SystemClock.uptimeMillis()
+    if (now - lastBoundaryEmitMs < 550L) return
+    lastBoundaryEmitMs = now
+    val reactContext = context as? ReactContext ?: return
+    val surfaceId = UIManagerHelper.getSurfaceId(this)
+    val dispatcher = UIManagerHelper.getEventDispatcherForReactTag(reactContext, id) ?: return
+    dispatcher.dispatchEvent(SimpleMapEvent(surfaceId, id, "topBoundaryStep") {
+      putInt("delta", delta)
     })
   }
 

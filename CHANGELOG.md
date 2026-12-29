@@ -3,6 +3,17 @@
 All notable changes to **Just Manga** are documented in this file.
 This project uses **UTC CalVer** (`YYYY.MM.DD-HHMMZ`).
 
+## [2026.12.29-2310Z]
+
+### Fixed
+- **Rock-Solid Native State Persistence**: Moved reading progress, read-chapter marks, Bangumi metadata cache, and settings persistence into synchronous atomic file writes (`tmp` + `fsync` + `renameTo`) in `MangaEngineModule` with a `config_loaded` guard preventing pre-load `AppLeave` blank overwrites, plus automatic migration from legacy `blood-native.json`.
+- **Seamless Next/Previous Volume Flow**: Continuing past the last page in RTL/LTR paged modes (via edge tap, overscroll swipe, or volume-down key) now automatically marks the finished volume as read and transitions straight into page 1 of the next volume; Webtoon mode adds a clean end-of-volume footer card to jump directly into the next volume without backing out.
+- **RTL-Mirrored Manga Progress Scrubber**: In Japanese RTL mode, the reader progress bar now fills right-to-left (dragging left advances pages) with mirrored start/end page labels and mirrored volume step buttons; Webtoon and LTR modes remain left-to-right.
+
+### Changed
+- **Custom Brush Calligraphy Wordmark**: Replaced the generic top-left title text with a bespoke *Vagabond*-inspired dry-brush katana calligraphy wordmark (`JUST MANGA`) paired with the Eye-3 crimson slash.
+- **Ultra-Minimal 6-Row Settings**: Removed all verbose subtitles and section headers, collapsing the dedicated folder editor into a single tap-to-expand row and compacting the entire Settings screen into 6 clean lines.
+
 ## [2026.12.29-1025Z]
 
 ### Changed

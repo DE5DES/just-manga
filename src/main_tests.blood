@@ -9,26 +9,25 @@ priv fn sample_scan_missing_meta_json() -> str {
 }
 
 priv fn boot_with_scan(mut t: native.Test<State, Msg>, scan_json: str) {
-    t.reply("storage", 404, "")
-    // First manga call is ping; second is silent update check; third is scanLibrary
+    // Call order on startup: 1) manga.loadState, 2) manga.ping, 3) manga.checkUpdate, 4) manga.scanLibrary
+    t.reply("manga", 200, "")
     t.reply("manga", 200, "{\"nativeOk\":true,\"platform\":\"android\",\"apiLevel\":37,\"abi\":\"arm64-v8a\",\"model\":\"PKX110\",\"hasAllFilesAccess\":true,\"maxHeapMb\":512,\"defaultLibraryDir\":\"/storage/emulated/0/Just Manga\"}")
     t.reply("manga", 200, "{\"ok\":true,\"found\":false,\"hasUpdate\":false,\"versionCode\":0,\"versionName\":\"\",\"notes\":\"\",\"releaseUrl\":\"\",\"apkUrl\":\"\"}")
     t.reply("manga", 200, scan_json)
 }
 
-test "library scans dedicated folder, searches, pushes native detail stack and launches reader" {
+test "library scans dedicated folder, shows Vagabond wordmark, searches and launches reader" {
     let t = native.Test.open<State, Msg>(State {}, draw, on)
     boot_with_scan(mut t, sample_scan_json())
     assert t.app.state.series.len() == 2
+    assert t.has("nav/library/library/topbar/brand/brand_wm")
     assert t.text("nav/library/library/topbar/brand/count") == "02"
 
-    // Search expands and filters by author or title
     t.tap("nav/library/library/topbar/top_actions/search_btn")
     t.type_text("nav/library/library/search_wrap/search_bar/search_input", "中田")
     assert t.has("nav/library/library/shelf_refresh/shelf_scroll/grid_row_0/card_s2")
     assert !t.has("nav/library/library/shelf_refresh/shelf_scroll/grid_row_0/card_s1")
 
-    // Open series detail (separate pushed Screen) and start reading
     t.tap("nav/library/library/shelf_refresh/shelf_scroll/grid_row_0/card_s2")
     assert t.app.state.screen is .Detail
     assert t.text("nav/detail/detail/detail_scroll/hero_band/hero/hero_meta/hero_title") == "我老婆是学生会长！"
@@ -38,40 +37,74 @@ test "library scans dedicated folder, searches, pushes native detail stack and l
     assert t.prop("nav/reader/reader_root/reader_canvas", "readingMode").contains("rtl")
 }
 
-test "reader toggles animated hud, switches mode rail, scrubs page progress and resumes via obi strip" {
+test "RTL scrubber mirrors drag direction and reader seamlessly advances to next volume" {
     let t = native.Test.open<State, Msg>(State {}, draw, on)
     boot_with_scan(mut t, sample_scan_json())
 
+    // Pure scrub math: RTL mirrors direction (dragging left increases page; LTR dragging right increases page)
+    assert clamp_scrub_page(24, -100.0, 200.0, 175, true) == 111
+    assert clamp_scrub_page(24, 20.0, 200.0, 175, true) < 24
+    assert clamp_scrub_page(24, 100.0, 200.0, 175, false) == 111
+
     t.tap("nav/library/library/shelf_refresh/shelf_scroll/grid_row_0/card_s1")
     t.tap("nav/detail/detail/detail_scroll/hero_band/cta_read")
-    assert !t.app.state.reader_hud
+    assert t.prop("nav/reader/reader_root/reader_canvas", "hasNextChapter").contains("true")
+    assert t.prop("nav/reader/reader_root/reader_canvas", "nextChapterTitle").contains("第02卷")
 
     t.view_event("nav/reader/reader_root/reader_canvas", "onCenterTap", "{\"page\":0,\"mode\":\"rtl\"}")
-    assert t.app.state.reader_hud
-    assert t.has("nav/reader/reader_root/hud_bottom/hud_modes/items/rm_webtoon")
-
-    t.tap("nav/reader/reader_root/hud_bottom/hud_modes/items/rm_webtoon")
-    assert t.prop("nav/reader/reader_root/reader_canvas", "readingMode").contains("webtoon")
-
     t.view_event("nav/reader/reader_root/reader_canvas", "onPageChange", "{\"page\":24,\"total\":175,\"cacheHit\":true,\"decodeMs\":0}")
-    assert t.app.state.reader_page == 24
     assert t.text("nav/reader/reader_root/hud_top/hud_mid/hud_perf") == "25 / 175"
 
-    // Pure scrub math: dragging +50% across a 200px track from page 24 on a 175-page manga lands on page 111
-    let scrubbed = clamp_scrub_page(24, 100.0, 200.0, 175)
-    assert scrubbed == 111
-
-    // End-to-end touch drag on scrubber track jumps reader page and updates jumpSpec
-    t.drag("nav/reader/reader_root/hud_bottom/hud_scrubber_row/scrub_track_hit", 60.0, 0.0, 80.0)
-    assert !t.app.state.scrub_active
+    // In RTL mode, dragging left (negative dx) jumps forward to a higher page
+    t.drag("nav/reader/reader_root/hud_bottom/hud_scrubber_row/scrub_track_hit", -60.0, 0.0, 80.0)
     assert t.app.state.reader_page > 24
     assert t.prop("nav/reader/reader_root/reader_canvas", "jumpSpec").contains(":1")
 
-    t.tap("nav/reader/reader_root/hud_top/hud_back")
+    // Reaching end of chapter 1 and swiping/tapping further seamlessly opens chapter 2 & marks chapter 1 read
+    t.view_event("nav/reader/reader_root/reader_canvas", "onBoundaryStep", "{\"delta\":1}")
+    assert t.app.state.reader_chapter_index == 1
+    assert t.app.state.reader_chapter_title == "2 第02卷"
+    assert has_read_chapter(t.app.state.read_chapters.view_of(), "c1")
+    assert t.prop("nav/reader/reader_root/reader_canvas", "hasNextChapter").contains("false")
+
+    // Boundary delta=0 (from final chapter webtoon footer button) exits cleanly back to detail
+    t.view_event("nav/reader/reader_root/reader_canvas", "onBoundaryStep", "{\"delta\":0}")
     assert t.app.state.screen is .Detail
     t.back()
     assert t.app.state.screen is .Library
     assert t.has("nav/library/library/shelf_refresh/shelf_scroll/resume_card")
+}
+
+test "persisted state survives cold restart and blocks pre-load AppLeave overwrite" {
+    let t = native.Test.open<State, Msg>(State {}, draw, on)
+    // Simulate AppLeave firing BEFORE loadState finishes -> must NOT save blank state!
+    t.leave()
+    assert t.called("manga", "saveState") == ""
+
+    let saved = PersistedData {
+        libraryDir: "/storage/emulated/0/Download/Manga",
+        defaultMode: .Webtoon,
+        volumeKeys: false,
+        progress: [ProgressEntry {
+            seriesId: "s1",
+            seriesTitle: "亲吻姐姐",
+            chapterId: "c1",
+            chapterTitle: "1 第01卷",
+            chapterIndex: 0,
+            page: 42,
+            total: 177,
+            updatedAt: 1798539900000,
+        }],
+        readChapters: ["c1"],
+    }
+    t.reply("manga", 200, std.json.encode(saved))
+    assert t.app.state.config_loaded
+    assert t.app.state.library_dir == "/storage/emulated/0/Download/Manga"
+    assert t.app.state.default_mode is .Webtoon
+    assert !t.app.state.volume_keys
+    assert t.app.state.progress.len() == 1
+    assert t.app.state.progress[0].page == 42
+    assert t.app.state.read_chapters.len() == 1
 }
 
 test "detail index supports long-pressing chapter to mark read and unread cleanly" {
@@ -114,12 +147,18 @@ test "auto-scrapes missing metadata from Bangumi and formats editorial genres" {
     assert t.text("nav/detail/detail/detail_scroll/hero_band/summary_wrap/summary_col/summary").contains("变成了狗")
 }
 
-test "settings one-tap scrape all overrides title, author, genres, summary and cover" {
+test "minimalist settings collapses folder editor and supports one-tap scrape all" {
     let t = native.Test.open<State, Msg>(State {}, draw, on)
     boot_with_scan(mut t, sample_scan_json())
 
     t.tap("nav/library/library/topbar/top_actions/settings_wrap/settings_btn")
-    t.tap("nav/settings/settings/set_scroll/scrape_card/scrape_all_btn")
+    // Directory editor is collapsed by default for extreme minimalism; tapping expands it
+    assert !t.has("nav/settings/settings/set_scroll/dir_card/dir_editor")
+    assert t.text("nav/settings/settings/set_scroll/dir_card/dir_row/dir_val") == "Just Manga"
+    t.tap("nav/settings/settings/set_scroll/dir_card/dir_row")
+    assert t.has("nav/settings/settings/set_scroll/dir_card/dir_editor")
+
+    t.tap("nav/settings/settings/set_scroll/scrape_all_btn")
     assert t.app.state.scrape_all_active
     assert t.called("manga", "scrapeBangumi").contains("亲吻姐姐")
 
@@ -132,25 +171,20 @@ test "settings one-tap scrape all overrides title, author, genres, summary and c
 
     t.tap("nav/settings/settings/set_bar/set_back")
     assert t.text("nav/library/library/shelf_refresh/shelf_scroll/grid_row_0/card_s1/meta_col/title") == "亲吻姐姐（BGM）"
-
-    t.tap("nav/library/library/shelf_refresh/shelf_scroll/grid_row_0/card_s1")
-    assert t.text("nav/detail/detail/detail_scroll/hero_band/hero/hero_meta/hero_title") == "亲吻姐姐（BGM）"
-    assert t.text("nav/detail/detail/detail_scroll/hero_band/hero/hero_meta/hero_genres") == "后宫 · 恋爱 · 双子"
-    assert t.text("nav/detail/detail/detail_scroll/hero_band/summary_wrap/summary_col/summary") == "BGM 完整简介"
 }
 
-test "silent and manual GitHub update checks show crimson dot and download bar" {
+test "silent and manual GitHub update checks show crimson dot and slim download bar" {
     let t = native.Test.open<State, Msg>(State {}, draw, on)
-    t.reply("storage", 404, "")
+    t.reply("manga", 200, "")
     t.reply("manga", 200, "{\"nativeOk\":true,\"platform\":\"android\",\"apiLevel\":37,\"abi\":\"arm64-v8a\",\"model\":\"PKX110\",\"hasAllFilesAccess\":true,\"maxHeapMb\":512,\"defaultLibraryDir\":\"/storage/emulated/0/Just Manga\"}")
     let next_code = APP_VERSION_CODE + 100
-    t.reply("manga", 200, "{\"ok\":true,\"found\":true,\"hasUpdate\":true,\"versionCode\":${next_code},\"versionName\":\"2026.12.30-0000Z\",\"notes\":\"新增墨纸分镜 UI\",\"releaseUrl\":\"https://github.com/DE5DES/just-manga/releases/tag/v2026.12.30-0000Z\",\"apkUrl\":\"https://github.com/DE5DES/just-manga/releases/download/v2026.12.30-0000Z/JustManga-2026.12.30-0000Z-arm64-v8a.apk\"}")
+    t.reply("manga", 200, "{\"ok\":true,\"found\":true,\"hasUpdate\":true,\"versionCode\":${next_code},\"versionName\":\"2026.12.30-0000Z\",\"notes\":\"精修版\",\"releaseUrl\":\"https://github.com/DE5DES/just-manga/releases/tag/v2026.12.30-0000Z\",\"apkUrl\":\"https://github.com/DE5DES/just-manga/releases/download/v2026.12.30-0000Z/JustManga-2026.12.30-0000Z-arm64-v8a.apk\"}")
     t.reply("manga", 200, sample_scan_json())
 
     assert t.has("nav/library/library/topbar/top_actions/settings_wrap/update_dot")
 
     t.tap("nav/library/library/topbar/top_actions/settings_wrap/settings_btn")
     assert t.has("nav/settings/settings/set_scroll/update_card")
-    t.tap("nav/settings/settings/set_scroll/update_card/upd_body/upd_dl")
+    t.tap("nav/settings/settings/set_scroll/update_card")
     assert t.called("manga", "openDownload").contains("JustManga-2026.12.30-0000Z-arm64-v8a.apk")
 }

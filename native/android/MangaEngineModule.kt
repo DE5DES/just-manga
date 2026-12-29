@@ -11,6 +11,7 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.Executors
 
 class MangaEngineModule(private val appContext: ReactApplicationContext) :
@@ -19,6 +20,10 @@ class MangaEngineModule(private val appContext: ReactApplicationContext) :
   private val ioExecutor = Executors.newSingleThreadExecutor { r ->
     Thread(r, "JustManga-IO")
   }
+  private val stateLock = Any()
+
+  private fun stateFile(): File = File(appContext.filesDir, "just_manga_state.json")
+  private fun legacyStoreFile(): File = File(appContext.filesDir, "blood-native.json")
 
   override fun getName(): String = "MangaEngine"
 
@@ -122,6 +127,77 @@ class MangaEngineModule(private val appContext: ReactApplicationContext) :
   fun setVolumeKeysEnabled(enabled: Boolean, promise: Promise) {
     MangaReaderKeyBus.volumePagingEnabled = enabled
     promise.resolve(JSONObject().put("enabled", enabled).toString())
+  }
+
+  @ReactMethod
+  fun loadAppState(promise: Promise) {
+    ioExecutor.execute {
+      try {
+        val raw = synchronized(stateLock) {
+          val primary = stateFile()
+          if (primary.exists() && primary.length() > 0L) {
+            primary.readText(Charsets.UTF_8)
+          } else {
+            // Seamless one-time migration from legacy blood-native.json if present
+            val legacy = legacyStoreFile()
+            if (legacy.exists() && legacy.length() > 0L) {
+              try {
+                val obj = JSONObject(legacy.readText(Charsets.UTF_8))
+                val migrated = obj.optString("just_manga_v1", "")
+                if (migrated.isNotEmpty()) {
+                  writeStateAtomicLocked(migrated)
+                }
+                migrated
+              } catch (_: Exception) {
+                ""
+              }
+            } else {
+              ""
+            }
+          }
+        }
+        promise.resolve(raw)
+      } catch (e: Exception) {
+        promise.reject("STATE_LOAD_ERROR", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun saveAppState(json: String?, promise: Promise) {
+    val payload = json ?: ""
+    if (payload.isEmpty()) {
+      promise.resolve(JSONObject().put("saved", false).toString())
+      return
+    }
+    try {
+      synchronized(stateLock) {
+        writeStateAtomicLocked(payload)
+      }
+      promise.resolve(JSONObject().put("saved", true).toString())
+    } catch (e: Exception) {
+      promise.reject("STATE_SAVE_ERROR", e.message, e)
+    }
+  }
+
+  private fun writeStateAtomicLocked(payload: String) {
+    val dst = stateFile()
+    dst.parentFile?.mkdirs()
+    val tmp = File(dst.parentFile, "${dst.name}.tmp")
+    val bytes = payload.toByteArray(Charsets.UTF_8)
+    FileOutputStream(tmp).use { fos ->
+      fos.write(bytes)
+      fos.flush()
+      try {
+        fos.fd.sync()
+      } catch (_: Exception) {
+        // Ignore fsync unsupported on virtual filesystems
+      }
+    }
+    if (!tmp.renameTo(dst)) {
+      tmp.copyTo(dst, overwrite = true)
+      tmp.delete()
+    }
   }
 
   @ReactMethod

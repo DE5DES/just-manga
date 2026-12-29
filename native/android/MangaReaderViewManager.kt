@@ -42,6 +42,21 @@ class MangaReaderViewManager : SimpleViewManager<MangaReaderView>() {
     MangaReaderKeyBus.volumePagingEnabled = enabled
   }
 
+  @ReactProp(name = "hasNextChapter", defaultBoolean = false)
+  fun setHasNextChapter(view: MangaReaderView, hasNext: Boolean) {
+    view.queueHasNextChapter(hasNext)
+  }
+
+  @ReactProp(name = "nextChapterTitle")
+  fun setNextChapterTitle(view: MangaReaderView, title: String?) {
+    view.queueNextChapterTitle(title.orEmpty())
+  }
+
+  @ReactProp(name = "hasPrevChapter", defaultBoolean = false)
+  fun setHasPrevChapter(view: MangaReaderView, hasPrev: Boolean) {
+    view.queueHasPrevChapter(hasPrev)
+  }
+
   override fun onAfterUpdateTransaction(view: MangaReaderView) {
     super.onAfterUpdateTransaction(view)
     view.commitProps()
@@ -52,6 +67,7 @@ class MangaReaderViewManager : SimpleViewManager<MangaReaderView>() {
       "topCenterTap" to hashMapOf("registrationName" to "onCenterTap"),
       "topPageChange" to hashMapOf("registrationName" to "onPageChange"),
       "topChapterLoaded" to hashMapOf("registrationName" to "onChapterLoaded"),
+      "topBoundaryStep" to hashMapOf("registrationName" to "onBoundaryStep"),
     )
   }
 }

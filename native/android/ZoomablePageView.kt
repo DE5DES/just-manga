@@ -22,6 +22,8 @@ class ZoomablePageView(context: Context) : View(context) {
   private var bitmap: Bitmap? = null
   private var pageNumberHint: Int = 1
 
+  fun isZoomed(): Boolean = userScale > 1.05f
+
   private val drawMatrix = Matrix()
   private val matrixValues = FloatArray(9)
   private var baseScale = 1f
