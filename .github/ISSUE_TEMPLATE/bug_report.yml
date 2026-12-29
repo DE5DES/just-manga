@@ -1,0 +1,42 @@
+name: Bug Report
+description: Report a crash, format decoding failure, or UI bug
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: App Version
+      placeholder: e.g. 2026.12.29-0552Z
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device & Android Version
+      placeholder: e.g. OnePlus PKX110 / Android 16
+    validations:
+      required: true
+  - type: dropdown
+    id: format
+    attributes:
+      label: Comic Format Involved (if applicable)
+      options:
+        - N/A
+        - CBZ / ZIP
+        - CBR / RAR / RAR5
+        - CB7 / 7Z
+        - EPUB
+        - PDF
+        - Image Folder
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: Describe what you tapped and what happened.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Expected Behavior / Crash Logs
+      placeholder: Optional logcat snippet or screenshots.

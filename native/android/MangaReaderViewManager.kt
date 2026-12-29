@@ -1,0 +1,57 @@
+package com.de5des.justmanga
+
+import com.facebook.react.uimanager.SimpleViewManager
+import com.facebook.react.uimanager.ThemedReactContext
+import com.facebook.react.uimanager.annotations.ReactProp
+
+class MangaReaderViewManager : SimpleViewManager<MangaReaderView>() {
+  override fun getName(): String = "MangaReaderView"
+
+  override fun createViewInstance(reactContext: ThemedReactContext): MangaReaderView {
+    return MangaReaderView(reactContext)
+  }
+
+  @ReactProp(name = "chapterPath")
+  fun setChapterPath(view: MangaReaderView, path: String?) {
+    view.queueChapterPath(path.orEmpty())
+  }
+
+  @ReactProp(name = "readingMode")
+  fun setReadingMode(view: MangaReaderView, mode: String?) {
+    view.queueReadingMode(mode ?: "webtoon")
+  }
+
+  @ReactProp(name = "initialPage", defaultInt = 0)
+  fun setInitialPage(view: MangaReaderView, page: Int) {
+    view.queueInitialPage(page)
+  }
+
+  @ReactProp(name = "jumpSpec")
+  fun setJumpSpec(view: MangaReaderView, spec: String?) {
+    if (spec.isNullOrBlank()) return
+    val parts = spec.split(':')
+    if (parts.size == 2) {
+      val page = parts[0].toIntOrNull() ?: return
+      val nonce = parts[1].toIntOrNull() ?: return
+      view.queueJumpRequest(page, nonce)
+    }
+  }
+
+  @ReactProp(name = "volumeKeys", defaultBoolean = true)
+  fun setVolumeKeys(view: MangaReaderView, enabled: Boolean) {
+    MangaReaderKeyBus.volumePagingEnabled = enabled
+  }
+
+  override fun onAfterUpdateTransaction(view: MangaReaderView) {
+    super.onAfterUpdateTransaction(view)
+    view.commitProps()
+  }
+
+  override fun getExportedCustomDirectEventTypeConstants(): MutableMap<String, Any> {
+    return hashMapOf(
+      "topCenterTap" to hashMapOf("registrationName" to "onCenterTap"),
+      "topPageChange" to hashMapOf("registrationName" to "onPageChange"),
+      "topChapterLoaded" to hashMapOf("registrationName" to "onChapterLoaded"),
+    )
+  }
+}

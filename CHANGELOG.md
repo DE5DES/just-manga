@@ -1,0 +1,16 @@
+# Changelog
+
+All notable changes to **Just Manga** are documented in this file.
+This project uses **UTC CalVer** (`YYYY.MM.DD-HHMMZ`).
+
+## [2026.12.29-0552Z]
+
+### Added
+- **Dedicated Local Library**: Auto-creates `/storage/emulated/0/Just Manga` (customizable in Settings) with natural numeric sorting and zero full-disk scanning.
+- **Full-Format Native Decoding Engine**: Supports image folders (including Android `ImageDecoder` hardware AVIF/HEIF), `CBZ/ZIP` random Central Directory reading, `EPUB` OPF/spine extraction, `PDF` via Android `PdfRenderer`, and `CBR/RAR` (including RAR5), `CB7/7Z`, `CBT/TAR` via NDK `libarchive`.
+- **Zero-Latency Pre-Decode Pipeline**: 3-thread background pre-decoding (`N-1` and `N+1 ~ N+4`) backed by a `largeHeap` native `LruCache` bitmap pool that never crosses the JS/JSON bridge.
+- **Minimalist 3-Mode Native Reader (`MangaReaderView`)**: Seamless vertical Webtoon scrolling, right-to-left Manga paging, and left-to-right paging with pinch/double-tap zoom, edge-tap navigation, volume-key paging, full-screen gesture back, and automatic progress persistence.
+- **Chapter Read Management**: Long-press any chapter in series detail to mark as read, mark up to current chapter as read, or mark unread; reaching the last page marks chapters read automatically.
+- **Bangumi Metadata Scraping**: Local-first (`ComicInfo.xml` / EPUB metadata) plus two-stage Bangumi v0 scraping covering title, author, genres, summary, and high-res offline-cached covers, including one-tap **Scrape All Manga** in Settings.
+- **Zero-Rate-Limit Update Checks**: 24-hour throttled silent GitHub Releases check with a subtle crimson indicator dot on Settings, manual version-row check, and direct APK download.
+- **Minimalist Visual Identity**: Pure-black high-contrast UI and custom **Eye-3** adaptive/monochrome icons with safe-zone margins and seamless dark splash screen.

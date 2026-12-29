@@ -1,0 +1,385 @@
+namespace app
+
+pub const APP_VERSION: str = "2026.12.29-0552Z"
+pub const APP_VERSION_CODE: u64 = 29975392
+
+@derive(Copy, Eq, std.Json)
+pub enum ReadMode {
+    Webtoon,
+    Rtl,
+    Ltr,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Screen {
+    Library,
+    Detail,
+    Reader,
+    Settings,
+}
+
+@derive(Eq, std.Json)
+pub struct ChapterItem {
+    id: str = ""
+    title: str = ""
+    path: str = ""
+    format: str = ""
+    sizeMb: f64 = 0.0
+}
+
+@derive(Eq, std.Json)
+pub struct SeriesItem {
+    id: str = ""
+    title: str = ""
+    path: str = ""
+    coverUri: str = ""
+    author: str = ""
+    summary: str = ""
+    genres: str = ""
+    isManga: bool = true
+    chapterCount: u64 = 0
+    chapters: Vec<ChapterItem> = []
+}
+
+@derive(Eq, std.Json)
+pub struct ScanReply {
+    rootPath: str = ""
+    exists: bool = false
+    scanMs: u64 = 0
+    series: Vec<SeriesItem> = []
+}
+
+@derive(Eq, std.Json)
+pub struct PingReply {
+    nativeOk: bool = false
+    platform: str = ""
+    apiLevel: u64 = 0
+    abi: str = ""
+    model: str = ""
+    hasAllFilesAccess: bool = false
+    maxHeapMb: u64 = 0
+    defaultLibraryDir: str = "/storage/emulated/0/Just Manga"
+}
+
+@derive(Eq, std.Json)
+pub struct PageChangeEvent {
+    page: u64 = 0
+    total: u64 = 0
+    cacheHit: bool = false
+    decodeMs: f64 = 0.0
+}
+
+@derive(Eq, std.Json)
+pub struct ChapterLoadedEvent {
+    pageCount: u64 = 0
+    page: u64 = 0
+    openMs: f64 = 0.0
+}
+
+@derive(Eq, std.Json)
+pub struct ScrapedMeta {
+    seriesId: str = ""
+    bangumiId: u64 = 0
+    title: str = ""
+    author: str = ""
+    summary: str = ""
+    genres: str = ""
+    coverUri: str = ""
+    attempted: bool = true
+}
+
+@derive(Eq, std.Json)
+pub struct ScrapeReply {
+    ok: bool = false
+    seriesId: str = ""
+    bangumiId: u64 = 0
+    title: str = ""
+    author: str = ""
+    summary: str = ""
+    genres: str = ""
+    coverUri: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct UpdateReply {
+    ok: bool = false
+    found: bool = false
+    hasUpdate: bool = false
+    versionCode: u64 = 0
+    versionName: str = ""
+    notes: str = ""
+    releaseUrl: str = ""
+    apkUrl: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct ProgressEntry {
+    seriesId: str = ""
+    seriesTitle: str = ""
+    chapterId: str = ""
+    chapterTitle: str = ""
+    chapterIndex: u64 = 0
+    page: u64 = 0
+    total: u64 = 0
+    updatedAt: i64 = 0
+}
+
+@derive(Eq, std.Json)
+pub struct PersistedData {
+    libraryDir: str = ""
+    defaultMode: ReadMode = .Rtl
+    volumeKeys: bool = true
+    progress: Vec<ProgressEntry> = []
+    readChapters: Vec<str> = []
+    scraped: Vec<ScrapedMeta> = []
+    lastUpdateCheckAt: i64 = 0
+    latestVersionCode: u64 = 0
+    latestVersionName: str = ""
+    latestNotes: str = ""
+    latestReleaseUrl: str = ""
+    latestApkUrl: str = ""
+}
+
+pub fn mode_code(mode: ReadMode) -> str {
+    match mode {
+        .Webtoon => "webtoon"
+        .Rtl => "rtl"
+        .Ltr => "ltr"
+    }
+}
+
+pub fn mode_name(mode: ReadMode) -> str {
+    match mode {
+        .Webtoon => "条漫"
+        .Rtl => "日漫"
+        .Ltr => "翻页"
+    }
+}
+
+pub fn escape_json_str(raw: str) -> str {
+    std.json.encode(raw)
+}
+
+pub fn find_series_index(list: [SeriesItem], series_id: str) -> i64 {
+    let idx: u64 = 0
+    while idx < list.len() {
+        if list[idx].id == series_id {
+            return idx.to_i64()
+        }
+        idx += 1
+    }
+    -1
+}
+
+pub fn find_progress_index(list: [ProgressEntry], series_id: str) -> i64 {
+    let idx: u64 = 0
+    while idx < list.len() {
+        if list[idx].seriesId == series_id {
+            return idx.to_i64()
+        }
+        idx += 1
+    }
+    -1
+}
+
+pub fn find_scraped_index(list: [ScrapedMeta], series_id: str) -> i64 {
+    let idx: u64 = 0
+    while idx < list.len() {
+        if list[idx].seriesId == series_id {
+            return idx.to_i64()
+        }
+        idx += 1
+    }
+    -1
+}
+
+pub fn upsert_scraped(list: [ScrapedMeta], move entry: ScrapedMeta) -> Vec<ScrapedMeta> {
+    let out: Vec<ScrapedMeta> = []
+    let target_id = entry.seriesId.clone()
+    let i: u64 = 0
+    while i < list.len() {
+        if list[i].seriesId != target_id {
+            let m = list[i]
+            out.push(ScrapedMeta {
+                seriesId: m.seriesId.clone(),
+                bangumiId: m.bangumiId,
+                title: m.title.clone(),
+                author: m.author.clone(),
+                summary: m.summary.clone(),
+                genres: m.genres.clone(),
+                coverUri: m.coverUri.clone(),
+                attempted: m.attempted,
+            })
+        }
+        i += 1
+    }
+    out.push(move entry)
+    out
+}
+
+pub fn needs_auto_scrape(ser: SeriesItem, scraped_list: [ScrapedMeta]) -> bool {
+    if find_scraped_index(scraped_list, ser.id) >= 0 {
+        return false
+    }
+    ser.author.len() == 0 || ser.summary.len() == 0 || ser.coverUri.len() == 0
+}
+
+pub fn next_auto_scrape_index(list: [SeriesItem], scraped_list: [ScrapedMeta]) -> i64 {
+    let i: u64 = 0
+    while i < list.len() {
+        if needs_auto_scrape(list[i], scraped_list) {
+            return i.to_i64()
+        }
+        i += 1
+    }
+    -1
+}
+
+pub fn effective_title(ser: SeriesItem, scraped_list: [ScrapedMeta]) -> str {
+    let idx = find_scraped_index(scraped_list, ser.id)
+    if idx >= 0 {
+        let m = scraped_list[idx.to_u64()]
+        if m.bangumiId > 0 && m.title.len() > 0 {
+            return m.title.clone()
+        }
+    }
+    ser.title.clone()
+}
+
+pub fn effective_author(ser: SeriesItem, scraped_list: [ScrapedMeta]) -> str {
+    let idx = find_scraped_index(scraped_list, ser.id)
+    if idx >= 0 {
+        let m = scraped_list[idx.to_u64()]
+        if m.bangumiId > 0 && m.author.len() > 0 {
+            return m.author.clone()
+        }
+    }
+    ser.author.clone()
+}
+
+pub fn effective_summary(ser: SeriesItem, scraped_list: [ScrapedMeta]) -> str {
+    let idx = find_scraped_index(scraped_list, ser.id)
+    if idx >= 0 {
+        let m = scraped_list[idx.to_u64()]
+        if m.bangumiId > 0 && m.summary.len() > 0 {
+            return m.summary.clone()
+        }
+    }
+    ser.summary.clone()
+}
+
+pub fn effective_genres(ser: SeriesItem, scraped_list: [ScrapedMeta]) -> str {
+    let idx = find_scraped_index(scraped_list, ser.id)
+    if idx >= 0 {
+        let m = scraped_list[idx.to_u64()]
+        if m.bangumiId > 0 && m.genres.len() > 0 {
+            return m.genres.clone()
+        }
+    }
+    ser.genres.clone()
+}
+
+pub fn effective_cover(ser: SeriesItem, scraped_list: [ScrapedMeta]) -> str {
+    let idx = find_scraped_index(scraped_list, ser.id)
+    if idx >= 0 {
+        let m = scraped_list[idx.to_u64()]
+        if m.bangumiId > 0 && m.coverUri.len() > 0 {
+            return m.coverUri.clone()
+        }
+    }
+    ser.coverUri.clone()
+}
+
+pub fn upsert_progress(list: [ProgressEntry], move entry: ProgressEntry) -> Vec<ProgressEntry> {
+    let out: Vec<ProgressEntry> = []
+    let target_id = entry.seriesId.clone()
+    out.push(move entry)
+    let i: u64 = 0
+    while i < list.len() {
+        if list[i].seriesId != target_id {
+            let e = list[i]
+            out.push(ProgressEntry {
+                seriesId: e.seriesId.clone(),
+                seriesTitle: e.seriesTitle.clone(),
+                chapterId: e.chapterId.clone(),
+                chapterTitle: e.chapterTitle.clone(),
+                chapterIndex: e.chapterIndex,
+                page: e.page,
+                total: e.total,
+                updatedAt: e.updatedAt,
+            })
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn matches_query(item: SeriesItem, scraped_list: [ScrapedMeta], q: str) -> bool {
+    if q.len() == 0 { return true }
+    let lq = q.lower()
+    if item.title.lower().contains(lq) { return true }
+    if effective_title(item, scraped_list).lower().contains(lq) { return true }
+    if effective_author(item, scraped_list).lower().contains(lq) { return true }
+    if effective_genres(item, scraped_list).lower().contains(lq) { return true }
+    false
+}
+
+pub fn filtered_indices(list: [SeriesItem], scraped_list: [ScrapedMeta], q: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < list.len() {
+        if matches_query(list[i], scraped_list, q) {
+            out.push(i)
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn has_read_chapter(list: [str], chapter_id: str) -> bool {
+    let i: u64 = 0
+    while i < list.len() {
+        if list[i] == chapter_id { return true }
+        i += 1
+    }
+    false
+}
+
+pub fn add_read_chapter(list: [str], chapter_id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let exists = false
+    let i: u64 = 0
+    while i < list.len() {
+        if list[i] == chapter_id { exists = true }
+        out.push(list[i].clone())
+        i += 1
+    }
+    if !exists && chapter_id.len() > 0 {
+        out.push(chapter_id.clone())
+    }
+    out
+}
+
+pub fn remove_read_chapter(list: [str], chapter_id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < list.len() {
+        if list[i] != chapter_id {
+            out.push(list[i].clone())
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn count_read_in_series(ser: SeriesItem, read_list: [str]) -> u64 {
+    let cnt: u64 = 0
+    let i: u64 = 0
+    while i < ser.chapters.len() {
+        if has_read_chapter(read_list, ser.chapters[i].id) {
+            cnt += 1
+        }
+        i += 1
+    }
+    cnt
+}

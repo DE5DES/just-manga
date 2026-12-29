@@ -1,0 +1,158 @@
+namespace app
+
+priv fn sample_scan_json() -> str {
+    "{\"rootPath\":\"/storage/emulated/0/Just Manga\",\"exists\":true,\"scanMs\":14,\"series\":[{\"id\":\"s1\",\"title\":\"亲吻姐姐\",\"path\":\"/storage/emulated/0/Just Manga/亲吻姐姐\",\"coverUri\":\"file:///cover1.jpg\",\"author\":\"ぢたま某\",\"summary\":\"简介测试\",\"genres\":\"愛情, 节操\",\"isManga\":true,\"chapterCount\":2,\"chapters\":[{\"id\":\"c1\",\"title\":\"1 第01卷\",\"path\":\"/storage/emulated/0/Just Manga/亲吻姐姐/1 第01卷.cbz\",\"format\":\"CBZ\",\"sizeMb\":38.0},{\"id\":\"c2\",\"title\":\"2 第02卷\",\"path\":\"/storage/emulated/0/Just Manga/亲吻姐姐/2 第02卷.cbz\",\"format\":\"CBZ\",\"sizeMb\":39.0}]},{\"id\":\"s2\",\"title\":\"我老婆是学生会长！\",\"path\":\"/storage/emulated/0/Just Manga/我老婆是学生会长！\",\"coverUri\":\"file:///cover2.jpg\",\"author\":\"中田ゆみ\",\"summary\":\"会长简介\",\"genres\":\"校园\",\"isManga\":true,\"chapterCount\":1,\"chapters\":[{\"id\":\"c3\",\"title\":\"1 第01卷\",\"path\":\"/storage/emulated/0/Just Manga/我老婆是学生会长！/1 第01卷.cbz\",\"format\":\"CBZ\",\"sizeMb\":58.0}]}]}"
+}
+
+priv fn sample_scan_missing_meta_json() -> str {
+    "{\"rootPath\":\"/storage/emulated/0/Just Manga\",\"exists\":true,\"scanMs\":5,\"series\":[{\"id\":\"s9\",\"title\":\"生而為狗 我很幸福\",\"path\":\"/storage/emulated/0/Just Manga/生而為狗 我很幸福\",\"coverUri\":\"\",\"author\":\"\",\"summary\":\"\",\"genres\":\"\",\"isManga\":true,\"chapterCount\":1,\"chapters\":[{\"id\":\"c9\",\"title\":\"1 第1卷\",\"path\":\"/storage/emulated/0/Just Manga/生而為狗 我很幸福/1 第1卷.cbz\",\"format\":\"CBZ\",\"sizeMb\":90.0}]}]}"
+}
+
+priv fn boot_with_scan(mut t: native.Test<State, Msg>, scan_json: str) {
+    t.reply("storage", 404, "")
+    // First manga call is ping; second is silent update check; third is scanLibrary
+    t.reply("manga", 200, "{\"nativeOk\":true,\"platform\":\"android\",\"apiLevel\":37,\"abi\":\"arm64-v8a\",\"model\":\"PKX110\",\"hasAllFilesAccess\":true,\"maxHeapMb\":512,\"defaultLibraryDir\":\"/storage/emulated/0/Just Manga\"}")
+    t.reply("manga", 200, "{\"ok\":true,\"found\":false,\"hasUpdate\":false,\"versionCode\":0,\"versionName\":\"\",\"notes\":\"\",\"releaseUrl\":\"\",\"apkUrl\":\"\"}")
+    t.reply("manga", 200, scan_json)
+}
+
+test "library scans dedicated folder, searches, opens detail and launches reader" {
+    let t = native.Test.open<State, Msg>(State {}, draw, on)
+    boot_with_scan(mut t, sample_scan_json())
+    assert t.app.state.series.len() == 2
+
+    // Search filters by author or title
+    t.tap("nav/main/app_root/library/topbar/top_actions/search_btn")
+    t.type_text("nav/main/app_root/library/search_bar/search_input", "中田")
+    assert t.has("nav/main/app_root/library/shelf_scroll/grid_row_0/card_s2")
+    assert !t.has("nav/main/app_root/library/shelf_scroll/grid_row_0/card_s1")
+
+    // Open series detail and start reading
+    t.tap("nav/main/app_root/library/shelf_scroll/grid_row_0/card_s2")
+    assert t.app.state.screen is .Detail
+    assert t.text("nav/main/app_root/detail/detail_scroll/hero/hero_meta/hero_title") == "我老婆是学生会长！"
+
+    t.tap("nav/main/app_root/detail/detail_scroll/cta_read")
+    assert t.app.state.screen is .Reader
+    assert t.prop("nav/main/app_root/reader_root/reader_canvas", "readingMode").contains("rtl")
+}
+
+test "reader toggles hud, switches mode, records page progress and resumes" {
+    let t = native.Test.open<State, Msg>(State {}, draw, on)
+    boot_with_scan(mut t, sample_scan_json())
+
+    t.tap("nav/main/app_root/library/shelf_scroll/grid_row_0/card_s1")
+    t.tap("nav/main/app_root/detail/detail_scroll/cta_read")
+    assert !t.app.state.reader_hud
+
+    t.view_event("nav/main/app_root/reader_root/reader_canvas", "onCenterTap", "{\"page\":0,\"mode\":\"rtl\"}")
+    assert t.app.state.reader_hud
+    assert t.has("nav/main/app_root/reader_root/hud_bottom/hud_modes/rm_webtoon")
+
+    t.tap("nav/main/app_root/reader_root/hud_bottom/hud_modes/rm_webtoon")
+    assert t.prop("nav/main/app_root/reader_root/reader_canvas", "readingMode").contains("webtoon")
+
+    t.view_event("nav/main/app_root/reader_root/reader_canvas", "onPageChange", "{\"page\":24,\"total\":175,\"cacheHit\":true,\"decodeMs\":0}")
+    assert t.app.state.reader_page == 24
+    assert t.text("nav/main/app_root/reader_root/hud_top/hud_mid/hud_perf") == "25 / 175"
+
+    t.tap("nav/main/app_root/reader_root/hud_bottom/hud_nav/jump_p10")
+    assert t.app.state.reader_page == 34
+    assert t.prop("nav/main/app_root/reader_root/reader_canvas", "jumpSpec").contains("34:1")
+
+    t.tap("nav/main/app_root/reader_root/hud_top/hud_back")
+    assert t.app.state.screen is .Detail
+    t.back()
+    assert t.app.state.screen is .Library
+    assert t.has("nav/main/app_root/library/shelf_scroll/resume_card")
+}
+
+test "detail supports long-pressing chapter to mark read and unread without ms telemetry" {
+    let t = native.Test.open<State, Msg>(State {}, draw, on)
+    boot_with_scan(mut t, sample_scan_json())
+
+    assert t.text("nav/main/app_root/library/topbar/brand/count") == "2 部漫画"
+
+    t.tap("nav/main/app_root/library/shelf_scroll/grid_row_0/card_s1")
+    t.press("nav/main/app_root/detail/detail_scroll/chapters_wrap/ch_c2")
+    t.wait(600.0)
+    t.release("nav/main/app_root/detail/detail_scroll/chapters_wrap/ch_c2")
+    let req = t.called("alert", "ask")
+    assert req.contains("设为已读")
+    assert req.contains("本卷及之前已读")
+    t.reply("alert", 1, "")
+    assert t.app.state.read_chapters.len() == 2
+    assert t.text("nav/main/app_root/detail/detail_scroll/chapters_wrap/ch_c1/ch_meta") == "已读"
+    assert t.text("nav/main/app_root/detail/detail_scroll/chapters_wrap/ch_c2/ch_meta") == "已读"
+
+    t.press("nav/main/app_root/detail/detail_scroll/chapters_wrap/ch_c1")
+    t.wait(600.0)
+    t.release("nav/main/app_root/detail/detail_scroll/chapters_wrap/ch_c1")
+    assert t.called("alert", "ask").contains("设为未读")
+    t.reply("alert", 0, "")
+    assert t.app.state.read_chapters.len() == 1
+    assert t.text("nav/main/app_root/detail/detail_scroll/chapters_wrap/ch_c1/ch_meta") != "已读"
+}
+
+test "auto-scrapes missing metadata from Bangumi and caches locally" {
+    let t = native.Test.open<State, Msg>(State {}, draw, on)
+    boot_with_scan(mut t, sample_scan_missing_meta_json())
+
+    // Series s9 lacks author/summary/cover -> automatic Bangumi scrape fires
+    assert t.called("manga", "scrapeBangumi").contains("生而為狗")
+    t.reply("manga", 200, "{\"ok\":true,\"seriesId\":\"s9\",\"bangumiId\":311737,\"title\":\"无意间变成狗，被喜欢的女生捡回家。\",\"author\":\"古川五势\",\"summary\":\"男主角醒来后发现自己变成了狗\",\"genres\":\"恋爱, 校园\",\"coverUri\":\"file:///bgm_311737.jpg\"}")
+    assert t.app.state.scraped.len() == 1
+
+    t.tap("nav/main/app_root/library/shelf_scroll/grid_row_0/card_s9")
+    assert t.text("nav/main/app_root/detail/detail_scroll/hero/hero_meta/hero_title") == "无意间变成狗，被喜欢的女生捡回家。"
+    assert t.text("nav/main/app_root/detail/detail_scroll/hero/hero_meta/hero_author").contains("古川五势")
+    assert t.text("nav/main/app_root/detail/detail_scroll/hero/hero_meta/hero_genres").contains("恋爱")
+    assert t.text("nav/main/app_root/detail/detail_scroll/summary").contains("变成了狗")
+}
+
+test "settings one-tap scrape all overrides title, author, genres, summary and cover for every series" {
+    let t = native.Test.open<State, Msg>(State {}, draw, on)
+    boot_with_scan(mut t, sample_scan_json())
+
+    // Open Settings and trigger one-tap scrape all (2 manga)
+    t.tap("nav/main/app_root/library/topbar/top_actions/settings_wrap/settings_btn")
+    t.tap("nav/main/app_root/settings/set_scroll/scrape_card/scrape_all_btn")
+    assert t.app.state.scrape_all_active
+    assert t.called("manga", "scrapeBangumi").contains("亲吻姐姐")
+
+    t.reply("manga", 200, "{\"ok\":true,\"seriesId\":\"s1\",\"bangumiId\":10425,\"title\":\"亲吻姐姐（BGM）\",\"author\":\"ぢたま某\",\"summary\":\"BGM 完整简介\",\"genres\":\"后宫, 恋爱, 双子\",\"coverUri\":\"file:///bgm_10425.jpg\"}")
+    assert t.called("manga", "scrapeBangumi").contains("我老婆是学生会长")
+
+    t.reply("manga", 200, "{\"ok\":true,\"seriesId\":\"s2\",\"bangumiId\":92043,\"title\":\"我老婆是学生会长\",\"author\":\"中田ゆみ\",\"summary\":\"星风高中简介\",\"genres\":\"后宫, 校园, 恋爱\",\"coverUri\":\"file:///bgm_92043.jpg\"}")
+    assert !t.app.state.scrape_all_active
+    assert t.app.state.scrape_all_ok == 2
+
+    // Return to library -> bookshelf card shows scraped Bangumi title!
+    t.tap("nav/main/app_root/settings/set_bar/set_back")
+    assert t.text("nav/main/app_root/library/shelf_scroll/grid_row_0/card_s1/title") == "亲吻姐姐（BGM）"
+
+    // Open detail -> all 5 scraped fields override old local fields
+    t.tap("nav/main/app_root/library/shelf_scroll/grid_row_0/card_s1")
+    assert t.text("nav/main/app_root/detail/detail_scroll/hero/hero_meta/hero_title") == "亲吻姐姐（BGM）"
+    assert t.text("nav/main/app_root/detail/detail_scroll/hero/hero_meta/hero_genres") == "后宫, 恋爱, 双子"
+    assert t.text("nav/main/app_root/detail/detail_scroll/summary") == "BGM 完整简介"
+}
+
+test "silent and manual GitHub update checks show crimson dot and download card" {
+    let t = native.Test.open<State, Msg>(State {}, draw, on)
+    t.reply("storage", 404, "")
+    t.reply("manga", 200, "{\"nativeOk\":true,\"platform\":\"android\",\"apiLevel\":37,\"abi\":\"arm64-v8a\",\"model\":\"PKX110\",\"hasAllFilesAccess\":true,\"maxHeapMb\":512,\"defaultLibraryDir\":\"/storage/emulated/0/Just Manga\"}")
+    // Silent update check finds newer version (code > APP_VERSION_CODE)
+    let next_code = APP_VERSION_CODE + 100
+    t.reply("manga", 200, "{\"ok\":true,\"found\":true,\"hasUpdate\":true,\"versionCode\":${next_code},\"versionName\":\"2026.12.30-0000Z\",\"notes\":\"新增 Bangumi 刮削\",\"releaseUrl\":\"https://github.com/DE5DES/just-manga/releases/tag/v2026.12.30-0000Z\",\"apkUrl\":\"https://github.com/DE5DES/just-manga/releases/download/v2026.12.30-0000Z/JustManga-2026.12.30-0000Z-arm64-v8a.apk\"}")
+    t.reply("manga", 200, sample_scan_json())
+
+    // Crimson dot appears on Settings button in bookshelf
+    assert t.has("nav/main/app_root/library/topbar/top_actions/settings_wrap/update_dot")
+
+    // Open Settings -> shows update card & download triggers openDownload
+    t.tap("nav/main/app_root/library/topbar/top_actions/settings_wrap/settings_btn")
+    assert t.has("nav/main/app_root/settings/set_scroll/update_card")
+    t.tap("nav/main/app_root/settings/set_scroll/update_card/upd_dl")
+    assert t.called("manga", "openDownload").contains("JustManga-2026.12.30-0000Z-arm64-v8a.apk")
+}

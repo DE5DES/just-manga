@@ -1,0 +1,224 @@
+package com.de5des.justmanga
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.View
+
+class ZoomablePageView(context: Context) : View(context) {
+  var onCenterTap: (() -> Unit)? = null
+  var onLeftTap: (() -> Unit)? = null
+  var onRightTap: (() -> Unit)? = null
+
+  var boundPageIndex: Int = -1
+  private var bitmap: Bitmap? = null
+  private var pageNumberHint: Int = 1
+
+  private val drawMatrix = Matrix()
+  private val matrixValues = FloatArray(9)
+  private var baseScale = 1f
+  private var userScale = 1f
+  private var transX = 0f
+  private var transY = 0f
+  private val minScale = 1f
+  private val maxScale = 4.0f
+
+  private var lastTouchX = 0f
+  private var lastTouchY = 0f
+  private var isDragging = false
+
+  private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+  private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    color = Color.parseColor("#3A3A3A")
+    textAlign = Paint.Align.CENTER
+  }
+
+  private val scaleDetector = ScaleGestureDetector(
+    context,
+    object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+      override fun onScale(detector: ScaleGestureDetector): Boolean {
+        val factor = detector.scaleFactor
+        val nextScale = (userScale * factor).coerceIn(minScale, maxScale)
+        val delta = nextScale / userScale
+        if (delta != 1f) {
+          userScale = nextScale
+          val fx = detector.focusX
+          val fy = detector.focusY
+          transX = fx - (fx - transX) * delta
+          transY = fy - (fy - transY) * delta
+          clampTranslation()
+          updateMatrix()
+          invalidate()
+        }
+        return true
+      }
+    }
+  )
+
+  private val gestureDetector = GestureDetector(
+    context,
+    object : GestureDetector.SimpleOnGestureListener() {
+      override fun onDoubleTap(e: MotionEvent): Boolean {
+        if (userScale > 1.25f) {
+          resetZoom()
+        } else {
+          val target = 2.35f
+          val delta = target / userScale
+          userScale = target
+          transX = e.x - (e.x - transX) * delta
+          transY = e.y - (e.y - transY) * delta
+          clampTranslation()
+          updateMatrix()
+          invalidate()
+        }
+        return true
+      }
+
+      override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+        if (userScale > 1.05f) {
+          onCenterTap?.invoke()
+          return true
+        }
+        val w = width.toFloat().coerceAtLeast(1f)
+        val ratio = e.x / w
+        when {
+          ratio < 0.28f -> onLeftTap?.invoke()
+          ratio > 0.72f -> onRightTap?.invoke()
+          else -> onCenterTap?.invoke()
+        }
+        return true
+      }
+    }
+  )
+
+  fun setLoadingPlaceholder(pageIndex: Int) {
+    boundPageIndex = pageIndex
+    pageNumberHint = pageIndex + 1
+    bitmap = null
+    resetZoomInternal()
+    invalidate()
+  }
+
+  fun setBitmap(pageIndex: Int, bmp: Bitmap) {
+    if (boundPageIndex != pageIndex) return
+    bitmap = bmp
+    resetZoomInternal()
+    invalidate()
+  }
+
+  fun resetZoom() {
+    resetZoomInternal()
+    invalidate()
+  }
+
+  private fun resetZoomInternal() {
+    userScale = 1f
+    val bmp = bitmap
+    if (bmp == null || width <= 0 || height <= 0) {
+      baseScale = 1f
+      transX = 0f
+      transY = 0f
+      drawMatrix.reset()
+      return
+    }
+    val sx = width.toFloat() / bmp.width.toFloat()
+    val sy = height.toFloat() / bmp.height.toFloat()
+    baseScale = minOf(sx, sy)
+    val scaledW = bmp.width * baseScale
+    val scaledH = bmp.height * baseScale
+    transX = (width - scaledW) * 0.5f
+    transY = (height - scaledH) * 0.5f
+    updateMatrix()
+  }
+
+  private fun clampTranslation() {
+    val bmp = bitmap ?: return
+    val totalScale = baseScale * userScale
+    val contentW = bmp.width * totalScale
+    val contentH = bmp.height * totalScale
+
+    transX = if (contentW <= width) {
+      (width - contentW) * 0.5f
+    } else {
+      transX.coerceIn(width - contentW, 0f)
+    }
+
+    transY = if (contentH <= height) {
+      (height - contentH) * 0.5f
+    } else {
+      transY.coerceIn(height - contentH, 0f)
+    }
+  }
+
+  private fun updateMatrix() {
+    drawMatrix.reset()
+    val totalScale = baseScale * userScale
+    drawMatrix.postScale(totalScale, totalScale)
+    drawMatrix.postTranslate(transX, transY)
+  }
+
+  override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+    super.onSizeChanged(w, h, oldw, oldh)
+    resetZoomInternal()
+  }
+
+  override fun onDraw(canvas: Canvas) {
+    super.onDraw(canvas)
+    canvas.drawColor(Color.BLACK)
+    val bmp = bitmap
+    if (bmp != null && !bmp.isRecycled) {
+      canvas.drawBitmap(bmp, drawMatrix, bmpPaint)
+    } else {
+      hintPaint.textSize = 18f * resources.displayMetrics.density
+      canvas.drawText("$pageNumberHint", width * 0.5f, height * 0.5f, hintPaint)
+    }
+  }
+
+  override fun onTouchEvent(event: MotionEvent): Boolean {
+    scaleDetector.onTouchEvent(event)
+    gestureDetector.onTouchEvent(event)
+
+    when (event.actionMasked) {
+      MotionEvent.ACTION_DOWN -> {
+        lastTouchX = event.x
+        lastTouchY = event.y
+        isDragging = true
+        if (userScale > 1.03f) {
+          parent?.requestDisallowInterceptTouchEvent(true)
+        }
+      }
+      MotionEvent.ACTION_MOVE -> {
+        if (!scaleDetector.isInProgress && isDragging && userScale > 1.03f && event.pointerCount == 1) {
+          val dx = event.x - lastTouchX
+          val dy = event.y - lastTouchY
+          lastTouchX = event.x
+          lastTouchY = event.y
+
+          val prevX = transX
+          transX += dx
+          transY += dy
+          clampTranslation()
+          updateMatrix()
+          invalidate()
+
+          // Release horizontal swipe to ViewPager2 when already hitting left/right edge
+          val hitHorizontalEdge = (transX == prevX) && kotlin.math.abs(dx) > kotlin.math.abs(dy)
+          parent?.requestDisallowInterceptTouchEvent(!hitHorizontalEdge)
+        } else if (scaleDetector.isInProgress) {
+          parent?.requestDisallowInterceptTouchEvent(true)
+        }
+      }
+      MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+        isDragging = false
+        parent?.requestDisallowInterceptTouchEvent(false)
+      }
+    }
+    return true
+  }
+}
