@@ -1,5 +1,6 @@
 package com.de5des.justmanga
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -10,6 +11,7 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -47,11 +49,13 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
   private var webtoonTy = 0f
   private var webtoonLastX = 0f
   private var webtoonLastY = 0f
+  private var webtoonZoomAnim: ValueAnimator? = null
 
   private val webtoonScaleDetector = ScaleGestureDetector(
     context,
     object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
       override fun onScale(detector: ScaleGestureDetector): Boolean {
+        webtoonZoomAnim?.cancel()
         val next = (webtoonScale * detector.scaleFactor).coerceIn(1f, 3.0f)
         applyWebtoonZoom(next, detector.focusX, detector.focusY)
         return true
@@ -64,9 +68,13 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
     object : GestureDetector.SimpleOnGestureListener() {
       override fun onDoubleTap(e: MotionEvent): Boolean {
         if (webtoonScale > 1.2f) {
-          resetWebtoonZoom()
+          animateWebtoonZoom(1f, 0f)
         } else {
-          applyWebtoonZoom(2.15f, e.x, e.y)
+          val targetScale = 2.15f
+          val cx = width * 0.5f
+          val maxX = width * (targetScale - 1f) * 0.5f
+          val targetTx = (-(e.x - cx) * (targetScale - 1f)).coerceIn(-maxX, maxX)
+          animateWebtoonZoom(targetScale, targetTx)
         }
         return true
       }
@@ -135,7 +143,28 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
     webtoonTy = 0f
   }
 
+  private fun animateWebtoonZoom(targetScale: Float, targetTx: Float) {
+    val list = webtoonList ?: return
+    webtoonZoomAnim?.cancel()
+    val startScale = webtoonScale
+    val startTx = webtoonTx
+    webtoonZoomAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+      duration = 200L
+      interpolator = DecelerateInterpolator(2.2f)
+      addUpdateListener { anim ->
+        val t = anim.animatedValue as Float
+        webtoonScale = startScale + (targetScale - startScale) * t
+        webtoonTx = startTx + (targetTx - startTx) * t
+        list.scaleX = webtoonScale
+        list.scaleY = webtoonScale
+        list.translationX = webtoonTx
+      }
+      start()
+    }
+  }
+
   private fun resetWebtoonZoom() {
+    webtoonZoomAnim?.cancel()
     webtoonScale = 1f
     webtoonTx = 0f
     webtoonTy = 0f
@@ -326,11 +355,13 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
       webtoonList = rv
       (rv.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(startPage, 0)
     } else {
+      val isRtl = readingMode == "rtl"
       val pager = ViewPager2(context).apply {
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         setBackgroundColor(Color.BLACK)
         orientation = ViewPager2.ORIENTATION_HORIZONTAL
         offscreenPageLimit = 2
+        setPageTransformer(PaperDepthPageTransformer(isRtl))
         adapter = PagedAdapter(src)
         registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
           override fun onPageSelected(position: Int) {
@@ -554,5 +585,45 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
   ) : Event<SimpleMapEvent>(surfaceId, viewTag) {
     override fun getEventName(): String = name
     override fun getEventData() = Arguments.createMap().apply(builder)
+  }
+
+  /**
+   * Subtle physical paper-stack page turn transition:
+   * the receding page gently settles back (scale 0.965, slight dim) while the incoming page
+   * slides cleanly over it at full scale, honoring both RTL Japanese manga and LTR reading order.
+   */
+  private class PaperDepthPageTransformer(private val isRtl: Boolean) : ViewPager2.PageTransformer {
+    override fun transformPage(page: View, position: Float) {
+      val w = page.width.toFloat().coerceAtLeast(1f)
+      // Normalize so `rel > 0` always means the page underneath (being covered or uncovered)
+      val rel = if (isRtl) -position else position
+      when {
+        position < -1f || position > 1f -> {
+          page.alpha = 0f
+          page.scaleX = 1f
+          page.scaleY = 1f
+          page.translationX = 0f
+          page.translationZ = 0f
+        }
+        rel <= 0f -> {
+          // Active / incoming top sheet: razor-sharp full scale
+          page.alpha = 1f
+          page.scaleX = 1f
+          page.scaleY = 1f
+          page.translationX = 0f
+          page.translationZ = 1f
+        }
+        else -> {
+          // Underlying sheet gently recedes like stacked manga paper
+          val depth = rel.coerceIn(0f, 1f)
+          val scale = 1f - 0.035f * depth
+          page.scaleX = scale
+          page.scaleY = scale
+          page.alpha = 1f - 0.42f * depth
+          page.translationX = (if (isRtl) w else -w) * depth * 0.22f
+          page.translationZ = 0f
+        }
+      }
+    }
   }
 }

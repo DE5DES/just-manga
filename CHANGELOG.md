@@ -3,6 +3,14 @@
 All notable changes to **Just Manga** are documented in this file.
 This project uses **UTC CalVer** (`YYYY.MM.DD-HHMMZ`).
 
+## [2026.12.29-1025Z]
+
+### Changed
+- **Editorial "Ink & Paper" UI Overhaul**: Redesigned the entire interface in pure Blood (`src/ui_kit.blood`, `src/main.blood`) around deep ink black (`#08080A`), warm paper white (`#F4F2EE`), razor-sharp custom SVG iconography echoing the Eye-3 mark, and hairline editorial typography — removing generic dark gray rounded cards and button bricks.
+- **Physical Tankobon Shelf & Book-Index Chapters**: Bookshelf covers now feature crisp `3px` cut corners, left book-spine grooves, bottom `2.5px` crimson bookmark progress lines, native pull-to-refresh, a spring-expanding underline search bar, and a manga *Obi* (belly-band) resume strip with mini cover preview. Series detail replaces repetitive chapter cards with a clean monospace-indexed catalog and expandable synopsis.
+- **Interactive Reader Scrubber & Motion System**: Replaced `-10/-1/+1/+10` jump buttons with a responsive drag scrubber (`44dp` hit area) and floating monospace page preview pill; upgraded HUD overlays, mode switcher rail, and toast notifications with crisp spring physics and real multi-screen native stack navigation.
+- **Native Paging & Zoom Feel**: Added a subtle paper-stack `PaperDepthPageTransformer` for RTL/LTR paging in `MangaReaderView` and `200ms` eased double-tap zoom animations for both Webtoon and single-page views.
+
 ## [2026.12.29-0552Z]
 
 ### Added

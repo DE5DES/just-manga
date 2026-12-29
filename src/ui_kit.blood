@@ -1,0 +1,294 @@
+namespace app
+
+// Scheme A: "Ink & Paper · Editorial Panel" design tokens
+// Directly echoes the Eye-3 icon: deep ink black, warm paper white, razor cut corners, single crimson blade.
+pub const INK_BG: native.Color = native.rgb(0x08080A)
+pub const PITCH_BLACK: native.Color = native.rgb(0x000000)
+pub const INK_SURFACE: native.Color = native.rgb(0x111114)
+pub const INK_ELEVATED: native.Color = native.rgb(0x18181D)
+pub const PAPER_WHITE: native.Color = native.rgb(0xF4F2EE)
+pub const INK_SUB: native.Color = native.rgb(0xA8A6A1)
+pub const INK_MUTED: native.Color = native.rgb(0x6D6B67)
+pub const CRIMSON: native.Color = native.rgb(0xE11D2E)
+pub const CRIMSON_TINT: native.Color = native.rgb(0x1E0B0E)
+pub const HAIRLINE: native.Color = native.Color { argb: 0x1AFFFFFF }
+pub const HAIRLINE_STRONG: native.Color = native.Color { argb: 0x2EFFFFFF }
+
+// Crisp, manga-like spring physics (~160-190ms, zero sluggishness)
+pub const MOTION_CRISP: native.Motion = native.Motion { stiffness: 480.0, damping: 36.0 }
+pub const MOTION_PANEL: native.Motion = native.Motion { stiffness: 360.0, damping: 32.0 }
+
+// Diagonal crimson slash brand mark echoing the Eye-3 icon
+pub fn icon_slash_mark(mut v: native.View<Msg>, key: str) {
+    v.svg(key, native.Svg { width: 10.0, height: 20.0, vb_width: 10.0, vb_height: 20.0 }, native.Style {}) { v =>
+        v.path("blade", "M 8.5 1.5 L 1.5 18.5 L 3.4 18.5 L 10.0 1.5 Z", native.Shape {
+            fill: .Solid(CRIMSON),
+        })
+    }
+}
+
+pub fn icon_search(mut v: native.View<Msg>, key: str, color: native.Color) {
+    v.svg(key, native.Svg { width: 20.0, height: 20.0, vb_width: 24.0, vb_height: 24.0 }, native.Style {}) { v =>
+        v.circle("ring", 10.5, 10.5, 6.5, native.Shape {
+            fill: .None,
+            stroke: .Solid(color),
+            stroke_width: 1.9,
+        })
+        v.line("stem", 15.5, 15.5, 20.5, 20.5, native.Shape {
+            stroke: .Solid(color),
+            stroke_width: 1.9,
+            stroke_cap: .Square,
+        })
+    }
+}
+
+pub fn icon_close(mut v: native.View<Msg>, key: str, color: native.Color) {
+    v.svg(key, native.Svg { width: 18.0, height: 18.0, vb_width: 24.0, vb_height: 24.0 }, native.Style {}) { v =>
+        v.line("l1", 6.0, 6.0, 18.0, 18.0, native.Shape {
+            stroke: .Solid(color),
+            stroke_width: 1.9,
+            stroke_cap: .Square,
+        })
+        v.line("l2", 18.0, 6.0, 6.0, 18.0, native.Shape {
+            stroke: .Solid(color),
+            stroke_width: 1.9,
+            stroke_cap: .Square,
+        })
+    }
+}
+
+pub fn icon_settings(mut v: native.View<Msg>, key: str, color: native.Color) {
+    // Editorial 3-slider icon: sharper and cleaner than generic cogwheel
+    v.svg(key, native.Svg { width: 20.0, height: 20.0, vb_width: 24.0, vb_height: 24.0 }, native.Style {}) { v =>
+        v.line("r1", 4.0, 6.5, 20.0, 6.5, native.Shape { stroke: .Solid(color), stroke_width: 1.7, stroke_cap: .Square })
+        v.line("r2", 4.0, 12.0, 20.0, 12.0, native.Shape { stroke: .Solid(color), stroke_width: 1.7, stroke_cap: .Square })
+        v.line("r3", 4.0, 17.5, 20.0, 17.5, native.Shape { stroke: .Solid(color), stroke_width: 1.7, stroke_cap: .Square })
+        v.rect("k1", 13.0, 4.3, 3.4, 4.4, 0.5, 0.5, native.Shape { fill: .Solid(color) })
+        v.rect("k2", 7.0, 9.8, 3.4, 4.4, 0.5, 0.5, native.Shape { fill: .Solid(color) })
+        v.rect("k3", 14.5, 15.3, 3.4, 4.4, 0.5, 0.5, native.Shape { fill: .Solid(color) })
+    }
+}
+
+pub fn icon_back(mut v: native.View<Msg>, key: str, color: native.Color) {
+    v.svg(key, native.Svg { width: 22.0, height: 22.0, vb_width: 24.0, vb_height: 24.0 }, native.Style {}) { v =>
+        v.path("arrow", "M 15.0 5.5 L 8.0 12.0 L 15.0 18.5", native.Shape {
+            fill: .None,
+            stroke: .Solid(color),
+            stroke_width: 2.0,
+            stroke_cap: .Square,
+            stroke_join: .Miter,
+        })
+    }
+}
+
+pub fn icon_arrow_right(mut v: native.View<Msg>, key: str, color: native.Color) {
+    v.svg(key, native.Svg { width: 18.0, height: 18.0, vb_width: 24.0, vb_height: 24.0 }, native.Style {}) { v =>
+        v.line("shaft", 5.0, 12.0, 18.0, 12.0, native.Shape {
+            stroke: .Solid(color),
+            stroke_width: 1.8,
+            stroke_cap: .Square,
+        })
+        v.path("head", "M 13.0 7.0 L 18.5 12.0 L 13.0 17.0", native.Shape {
+            fill: .None,
+            stroke: .Solid(color),
+            stroke_width: 1.8,
+            stroke_cap: .Square,
+            stroke_join: .Miter,
+        })
+    }
+}
+
+pub fn icon_prev_vol(mut v: native.View<Msg>, key: str, color: native.Color) {
+    v.svg(key, native.Svg { width: 18.0, height: 18.0, vb_width: 24.0, vb_height: 24.0 }, native.Style {}) { v =>
+        v.line("bar", 6.0, 6.5, 6.0, 17.5, native.Shape { stroke: .Solid(color), stroke_width: 1.9, stroke_cap: .Square })
+        v.path("chev", "M 17.0 6.5 L 10.5 12.0 L 17.0 17.5", native.Shape {
+            fill: .None,
+            stroke: .Solid(color),
+            stroke_width: 1.9,
+            stroke_cap: .Square,
+            stroke_join: .Miter,
+        })
+    }
+}
+
+pub fn icon_next_vol(mut v: native.View<Msg>, key: str, color: native.Color) {
+    v.svg(key, native.Svg { width: 18.0, height: 18.0, vb_width: 24.0, vb_height: 24.0 }, native.Style {}) { v =>
+        v.path("chev", "M 7.0 6.5 L 13.5 12.0 L 7.0 17.5", native.Shape {
+            fill: .None,
+            stroke: .Solid(color),
+            stroke_width: 1.9,
+            stroke_cap: .Square,
+            stroke_join: .Miter,
+        })
+        v.line("bar", 18.0, 6.5, 18.0, 17.5, native.Shape { stroke: .Solid(color), stroke_width: 1.9, stroke_cap: .Square })
+    }
+}
+
+pub fn icon_check(mut v: native.View<Msg>, key: str, color: native.Color) {
+    v.svg(key, native.Svg { width: 13.0, height: 13.0, vb_width: 24.0, vb_height: 24.0 }, native.Style {}) { v =>
+        v.path("tick", "M 4.5 12.5 L 9.8 17.8 L 19.5 6.8", native.Shape {
+            fill: .None,
+            stroke: .Solid(color),
+            stroke_width: 2.2,
+            stroke_cap: .Square,
+            stroke_join: .Miter,
+        })
+    }
+}
+
+pub fn icon_sync_meta(mut v: native.View<Msg>, key: str, color: native.Color) {
+    v.svg(key, native.Svg { width: 16.0, height: 16.0, vb_width: 24.0, vb_height: 24.0 }, native.Style {}) { v =>
+        v.path("arc1", "M 19.0 11.0 A 7.0 7.0 0 0 0 6.5 7.2", native.Shape {
+            fill: .None,
+            stroke: .Solid(color),
+            stroke_width: 1.8,
+            stroke_cap: .Square,
+        })
+        v.path("arc2", "M 5.0 13.0 A 7.0 7.0 0 0 0 17.5 16.8", native.Shape {
+            fill: .None,
+            stroke: .Solid(color),
+            stroke_width: 1.8,
+            stroke_cap: .Square,
+        })
+        v.path("h1", "M 16.2 11.0 L 19.4 11.4 L 19.8 8.0", native.Shape {
+            fill: .None,
+            stroke: .Solid(color),
+            stroke_width: 1.8,
+            stroke_cap: .Square,
+        })
+        v.path("h2", "M 7.8 13.0 L 4.6 12.6 L 4.2 16.0", native.Shape {
+            fill: .None,
+            stroke: .Solid(color),
+            stroke_width: 1.8,
+            stroke_cap: .Square,
+        })
+    }
+}
+
+pub fn icon_tankobon_empty(mut v: native.View<Msg>, key: str) {
+    // Minimal manga panel frame with crimson slash for empty/permission state
+    v.svg(key, native.Svg { width: 56.0, height: 68.0, vb_width: 56.0, vb_height: 68.0 }, native.Style {}) { v =>
+        v.rect("book", 6.0, 4.0, 44.0, 60.0, 2.0, 2.0, native.Shape {
+            fill: .None,
+            stroke: .Solid(PAPER_WHITE.fade(0.32)),
+            stroke_width: 1.6,
+        })
+        v.line("spine", 13.0, 4.0, 13.0, 64.0, native.Shape {
+            stroke: .Solid(PAPER_WHITE.fade(0.18)),
+            stroke_width: 1.2,
+        })
+        v.line("panel", 19.0, 26.0, 44.0, 26.0, native.Shape {
+            stroke: .Solid(PAPER_WHITE.fade(0.16)),
+            stroke_width: 1.2,
+        })
+        v.path("slash", "M 42.0 13.0 L 20.0 52.0 L 23.0 52.0 L 45.0 13.0 Z", native.Shape {
+            fill: .Solid(CRIMSON),
+        })
+    }
+}
+
+// Physical tankobon book spine groove overlay on the left edge of any manga cover
+pub fn draw_book_spine(mut v: native.View<Msg>, key: str) {
+    v.row(key, native.Style {
+        position: .Absolute,
+        top: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+        width: 5.0,
+    }) { v =>
+        v.space("edge", native.Style { width: 2.0, height_pct: 100.0, background: native.WHITE.fade(0.16) })
+        v.space("crease", native.Style { width: 1.0, height_pct: 100.0, background: PITCH_BLACK.fade(0.45) })
+        v.space("shine", native.Style { width: 1.0, height_pct: 100.0, background: native.WHITE.fade(0.08) })
+    }
+}
+
+// Editorial section header with mono index and hairline rule (replaces generic gray cards)
+pub fn draw_editorial_section(mut v: native.View<Msg>, key: str, idx: str, title: str, right_hint: str) {
+    v.col(key, native.Style { gap: 8.0 }) { v =>
+        v.row("hdr", native.Style { justify: .Between, align: .Center }) { v =>
+            v.row("left", native.Style { gap: 8.0, align: .Center }) { v =>
+                v.text("idx", idx, native.Style {
+                    color: CRIMSON,
+                    font_size: 11.0,
+                    font: .Mono,
+                    weight: .Bold,
+                    tabular: true,
+                })
+                v.text("ttl", title, native.Style {
+                    color: INK_SUB,
+                    font_size: 12.0,
+                    weight: .Bold,
+                    letter_spacing: 0.8,
+                })
+            }
+            if right_hint.len() > 0 {
+                v.text("hint", right_hint, native.Style {
+                    color: INK_MUTED,
+                    font_size: 11.0,
+                    font: .Mono,
+                })
+            }
+        }
+        v.space("rule", native.Style { height: 1.0, background: HAIRLINE })
+    }
+}
+
+// Unified spring-animated segmented mode switcher (Webtoon / RTL / LTR)
+pub fn draw_mode_rail(
+    mut v: native.View<Msg>,
+    key: str,
+    active: ReadMode,
+    track_w: f32,
+    for_reader: bool,
+) {
+    let inner_w = if track_w > 6.0 { track_w - 6.0 } else { 240.0 }
+    let seg_w = inner_w / 3.0
+    let pos = v.spring("${key}_pos", mode_index(active), MOTION_CRISP)
+    let indicator_x = pos * seg_w
+
+    v.col(key, native.Style {
+        height: 40.0,
+        padding: 3.0,
+        radius: 5.0,
+        background: INK_SURFACE,
+        border_width: 1.0,
+        border_color: HAIRLINE,
+    }) { v =>
+        v.space("pill", native.Style {
+            position: .Absolute,
+            top: 3.0,
+            bottom: 3.0,
+            left: 3.0,
+            width: seg_w,
+            radius: 3.0,
+            background: CRIMSON,
+            move_x: indicator_x,
+        })
+        v.row("items", native.Style { flex: 1.0 }) { v =>
+            let k_w = if for_reader { "rm_webtoon" } else { "dm_webtoon" }
+            let k_r = if for_reader { "rm_rtl" } else { "dm_rtl" }
+            let k_l = if for_reader { "rm_ltr" } else { "dm_ltr" }
+            draw_rail_item(mut v, k_w, "条漫", active is .Webtoon, if for_reader { .SetReaderMode(.Webtoon) } else { .SetDefaultMode(.Webtoon) })
+            draw_rail_item(mut v, k_r, "日漫", active is .Rtl, if for_reader { .SetReaderMode(.Rtl) } else { .SetDefaultMode(.Rtl) })
+            draw_rail_item(mut v, k_l, "翻页", active is .Ltr, if for_reader { .SetReaderMode(.Ltr) } else { .SetDefaultMode(.Ltr) })
+        }
+    }
+}
+
+priv fn draw_rail_item(mut v: native.View<Msg>, key: str, label: str, active: bool, move msg: Msg) {
+    v.col(key, native.Style {
+        flex: 1.0,
+        height_pct: 100.0,
+        justify: .Center,
+        align: .Center,
+        press_opacity: 0.72,
+    }) { v =>
+        v.on_press(msg.clone())
+        v.text("lbl", label, native.Style {
+            color: if active { PAPER_WHITE } else { INK_SUB },
+            font_size: 13.0,
+            weight: if active { .Bold } else { .Medium },
+            letter_spacing: 0.6,
+        })
+    }
+}

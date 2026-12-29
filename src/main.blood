@@ -24,11 +24,12 @@ pub struct State {
     library_exists: bool = false
     scanning: bool = false
 
-    // Library & search
+    // Library, search & detail presentation
     series: Vec<SeriesItem> = []
     search_open: bool = false
     search_query: str = ""
     selected_series_id: str = ""
+    summary_expanded: bool = false
 
     // Settings, progress & Bangumi scrape cache
     default_mode: ReadMode = .Rtl
@@ -61,7 +62,7 @@ pub struct State {
     download_nonce: u64 = 0
     download_url: str = ""
 
-    // Active reader session
+    // Active reader session & interactive scrubber
     reader_series_id: str = ""
     reader_chapter_index: u64 = 0
     reader_chapter_path: str = ""
@@ -73,6 +74,9 @@ pub struct State {
     reader_hud: bool = false
     reader_jump_page: u64 = 0
     reader_jump_nonce: u64 = 0
+    scrub_active: bool = false
+    scrub_start_page: u64 = 0
+    scrub_page: u64 = 0
 
     // Transient toast feedback
     toast: str = ""
@@ -100,6 +104,7 @@ pub enum Msg {
     OpenSettings
 
     // Detail & Reader interactions
+    ToggleSummary
     StartOrContinue(str)
     OpenChapter(str, u64)
     PromptChapterRead(str, u64)
@@ -113,7 +118,8 @@ pub enum Msg {
     ToggleHud
     ReaderLoaded(str)
     ReaderPageChanged(str)
-    JumpDelta(i64)
+    ScrubDrag(native.Drag, f32)
+    JumpToPage(u64)
     StepChapter(i64)
     ExitReader
 
@@ -191,7 +197,7 @@ priv fn persist_state(s: State, mut cmds: native.Cmds<Msg>) {
 priv fn show_toast(mut s: State, move text: str, mut cmds: native.Cmds<Msg>) {
     s.toast_nonce += 1
     s.toast = move text
-    cmds.after(2600.0, .HideToast(s.toast_nonce))
+    cmds.after(2400.0, .HideToast(s.toast_nonce))
 }
 
 priv fn queue_next_auto_scrape(mut s: State) {
@@ -237,6 +243,8 @@ priv fn open_chapter_internal(mut s: State, series_id: str, chapter_idx: u64, st
     s.reader_page = start_page
     s.reader_total = 0
     s.reader_hud = false
+    s.scrub_active = false
+    s.scrub_page = start_page
     s.screen = .Reader
     cmds.haptic(.Light)
 }
@@ -291,7 +299,6 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                 s.scanning = true
                 s.scan_nonce += 1
             }
-            // Silent background update check at most once per 24 hours
             let now = cmds.time()
             if !s.update_checking && (s.last_update_check_at == 0 || now - s.last_update_check_at >= UPDATE_THROTTLE_MS) {
                 s.update_checking = true
@@ -361,6 +368,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                 .Reader => {
                     if s.reader_hud {
                         s.reader_hud = false
+                        s.scrub_active = false
                     } else {
                         record_reader_progress(mut s, cmds.time())
                         persist_state(s, mut cmds)
@@ -377,14 +385,18 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                     if s.search_open {
                         s.search_open = false
                         s.search_query = ""
+                        cmds.blur()
                     }
                 }
             }
         }
         .ToggleSearch => {
             s.search_open = !s.search_open
-            if !s.search_open {
+            if s.search_open {
+                cmds.focus("nav/library/library/search_wrap/search_bar/search_input")
+            } else {
                 s.search_query = ""
+                cmds.blur()
             }
             cmds.haptic(.Select)
         }
@@ -397,6 +409,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         }
         .OpenSeries(id) => {
             s.selected_series_id = move id
+            s.summary_expanded = false
             s.screen = .Detail
             cmds.haptic(.Light)
         }
@@ -404,6 +417,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             if s.progress.len() > 0 {
                 let p = s.progress[0]
                 s.selected_series_id = p.seriesId.clone()
+                s.summary_expanded = false
                 open_chapter_internal(mut s, p.seriesId.clone(), p.chapterIndex, p.page, mut cmds)
             }
         }
@@ -411,6 +425,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             s.library_dir_input = s.library_dir.clone()
             s.screen = .Settings
             cmds.haptic(.Light)
+        }
+        .ToggleSummary => {
+            s.summary_expanded = !s.summary_expanded
+            cmds.haptic(.Select)
         }
         .StartOrContinue(series_id) => {
             let pi = find_progress_index(s.progress.view_of(), series_id)
@@ -456,10 +474,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         .MarkChapterRead(chapter_id, is_read) => {
             if is_read {
                 s.read_chapters = add_read_chapter(s.read_chapters.view_of(), chapter_id)
-                show_toast(mut s, "已设为已读", mut cmds)
+                show_toast(mut s, "已标记为已读", mut cmds)
             } else {
                 s.read_chapters = remove_read_chapter(s.read_chapters.view_of(), chapter_id)
-                show_toast(mut s, "已设为未读", mut cmds)
+                show_toast(mut s, "已恢复为未读", mut cmds)
             }
             persist_state(s, mut cmds)
             cmds.haptic(.Success)
@@ -474,7 +492,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                     k += 1
                 }
                 persist_state(s, mut cmds)
-                show_toast(mut s, "已将本卷及之前设为已读", mut cmds)
+                show_toast(mut s, "已将本卷及之前标记为已读", mut cmds)
                 cmds.haptic(.Success)
             }
         }
@@ -530,7 +548,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                     s.scraped = upsert_scraped(s.scraped.view_of(), move entry)
                     persist_state(s, mut cmds)
                     if was_manual {
-                        show_toast(mut s, "已更新标题、作者、类型、简介与封面", mut cmds)
+                        show_toast(mut s, "已从 Bangumi 同步漫画资料", mut cmds)
                         cmds.haptic(.Success)
                     }
                 } else if sid.len() > 0 {
@@ -552,7 +570,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                     dispatch_scrape_all_step(mut s)
                 } else {
                     s.scrape_all_active = false
-                    show_toast(mut s, "全部刮削完成：成功 ${s.scrape_all_ok} / ${s.scrape_all_total} 部", mut cmds)
+                    show_toast(mut s, "全部刮削完成：${s.scrape_all_ok} / ${s.scrape_all_total} 部", mut cmds)
                     cmds.haptic(.Success)
                 }
             } else if !was_manual {
@@ -567,17 +585,24 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         }
         .ToggleHud => {
             s.reader_hud = !s.reader_hud
+            if !s.reader_hud {
+                s.scrub_active = false
+            }
         }
         .ReaderLoaded(body) => {
             let ev = std.json.decode<ChapterLoadedEvent>(body) catch { _ => ChapterLoadedEvent {} }
             s.reader_total = ev.pageCount
             s.reader_page = ev.page
+            s.scrub_page = ev.page
             record_reader_progress(mut s, cmds.time())
             persist_state(s, mut cmds)
         }
         .ReaderPageChanged(body) => {
             let ev = std.json.decode<PageChangeEvent>(body) catch { _ => PageChangeEvent {} }
             s.reader_page = ev.page
+            if !s.scrub_active {
+                s.scrub_page = ev.page
+            }
             if ev.total > 0 { s.reader_total = ev.total }
             if s.reader_total > 0 && s.reader_page + 1 >= s.reader_total {
                 let si = find_series_index(s.series.view_of(), s.reader_series_id)
@@ -591,15 +616,46 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             record_reader_progress(mut s, cmds.time())
             persist_state(s, mut cmds)
         }
-        .JumpDelta(delta) => {
+        .ScrubDrag(drag, track_w) => {
+            if s.reader_total > 1 {
+                match drag.phase {
+                    .Start => {
+                        s.scrub_active = true
+                        s.scrub_start_page = s.reader_page
+                        s.scrub_page = clamp_scrub_page(s.scrub_start_page, drag.x, track_w, s.reader_total)
+                        cmds.haptic(.Select)
+                    }
+                    .Move => {
+                        if !s.scrub_active {
+                            s.scrub_active = true
+                            s.scrub_start_page = s.reader_page
+                        }
+                        s.scrub_page = clamp_scrub_page(s.scrub_start_page, drag.x, track_w, s.reader_total)
+                    }
+                    .Lift => {
+                        let target = clamp_scrub_page(s.scrub_start_page, drag.x, track_w, s.reader_total)
+                        s.scrub_active = false
+                        s.scrub_page = target
+                        if target != s.reader_page {
+                            s.reader_page = target
+                            s.reader_jump_page = target
+                            s.reader_jump_nonce += 1
+                            cmds.haptic(.Light)
+                        }
+                    }
+                    .Cancel => {
+                        s.scrub_active = false
+                        s.scrub_page = s.reader_page
+                    }
+                }
+            }
+        }
+        .JumpToPage(target) => {
             if s.reader_total > 0 {
-                let cur = s.reader_page.to_i64()
-                let max_p = (s.reader_total - 1).to_i64()
-                let next = cur + delta
-                if next < 0 { next = 0 }
-                if next > max_p { next = max_p }
-                s.reader_page = next.to_u64()
-                s.reader_jump_page = next.to_u64()
+                let clamped = if target >= s.reader_total { s.reader_total - 1 } else { target }
+                s.reader_page = clamped
+                s.scrub_page = clamped
+                s.reader_jump_page = clamped
                 s.reader_jump_nonce += 1
                 cmds.haptic(.Select)
             }
@@ -618,6 +674,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             }
         }
         .ExitReader => {
+            s.scrub_active = false
             record_reader_progress(mut s, cmds.time())
             persist_state(s, mut cmds)
             s.screen = .Detail
@@ -634,6 +691,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                 persist_state(s, mut cmds)
                 s.scanning = true
                 s.scan_nonce += 1
+                cmds.blur()
                 show_toast(mut s, "已切换专属漫画目录", mut cmds)
                 cmds.haptic(.Success)
             }
@@ -644,7 +702,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             persist_state(s, mut cmds)
             s.scanning = true
             s.scan_nonce += 1
-            show_toast(mut s, "已切换目录并刷新书架", mut cmds)
+            cmds.blur()
+            show_toast(mut s, "已恢复默认目录并刷新", mut cmds)
             cmds.haptic(.Success)
         }
         .SetDefaultMode(mode) => {
@@ -663,7 +722,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         }
         .ClearCacheDone(ok, _) => {
             if ok {
-                show_toast(mut s, "已清理封面与临时解压缓存", mut cmds)
+                show_toast(mut s, "已清理封面与临时缓存", mut cmds)
             }
         }
         .CheckUpdateManual => {
@@ -724,31 +783,40 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
     }
 }
 
-// High-contrast minimalist black / white / crimson design tokens
-const BG: native.Color = native.rgb(0x000000)
-const SURFACE: native.Color = native.rgb(0x101010)
-const SURFACE_ALT: native.Color = native.rgb(0x1A1A1A)
-const BORDER: native.Color = native.rgb(0x222222)
-const CRIMSON: native.Color = native.rgb(0xE11D2E)
-const MUTED: native.Color = native.rgb(0x8E8E93)
-const SUBTLE: native.Color = native.rgb(0xD4D4D8)
-const HUD_BG: native.Color = native.rgb(0x080808)
-
-priv fn draw_chip_btn(mut v: native.View<Msg>, key: str, label: str, active: bool, move msg: Msg) {
-    let bg = if active { CRIMSON } else { SURFACE_ALT }
-    let fg = if active { native.WHITE } else { SUBTLE }
-    v.button(key, label, move msg, native.Style {
-        flex: 1.0,
-        padding_y: 11.0,
-        radius: 10.0,
-        background: bg,
-        color: fg,
-        font_size: 14.0,
-        weight: .Semibold,
-        press_scale: 0.97,
-    })
+priv fn draw_toast_overlay(s: State, mut v: native.View<Msg>) {
+    let show = s.toast.len() > 0
+    let t = v.spring("toast_t", if show { 1.0 } else { 0.0 }, MOTION_CRISP)
+    if show || t > 0.03 {
+        v.row("toast", native.Style {
+            position: .Absolute,
+            bottom: v.env.bottom + 24.0,
+            left: 22.0,
+            right: 22.0,
+            background: INK_ELEVATED,
+            border_width: 1.0,
+            border_color: HAIRLINE_STRONG,
+            radius: 4.0,
+            overflow: .Hidden,
+            align: .Center,
+            opacity: t,
+            move_y: (1.0 - t) * 18.0,
+            shadow_y: 8.0,
+            shadow_blur: 20.0,
+            shadow_color: PITCH_BLACK.fade(0.6),
+        }) { v =>
+            v.space("toast_bar", native.Style { width: 3.0, height: 42.0, background: CRIMSON })
+            v.row("toast_body", native.Style { flex: 1.0, padding_x: 14.0, padding_y: 11.0 }) { v =>
+                v.lines("toast_txt", s.toast.clone(), 2, native.Style {
+                    color: PAPER_WHITE,
+                    font_size: 13.0,
+                    weight: .Medium,
+                })
+            }
+        }
+    }
 }
 
+// Physical tankobon cover card: crisp 3px cut corners, left book spine groove, 2px crimson bookmark rule
 priv fn draw_cover_card(s: State, mut v: native.View<Msg>, key: str, ser: SeriesItem) {
     let pi = find_progress_index(s.progress.view_of(), ser.id)
     let has_prog = pi >= 0
@@ -757,11 +825,11 @@ priv fn draw_cover_card(s: State, mut v: native.View<Msg>, key: str, ser: Series
     let cover = effective_cover(ser, s.scraped.view_of())
     let sub_text = if has_prog {
         let p = s.progress[pi.to_u64()]
-        "${p.chapterTitle} · ${p.page + 1}页"
+        "P.${pad2(p.page + 1)} · ${p.chapterIndex + 1}/${ser.chapterCount}"
     } else if read_cnt > 0 {
-        "已读 ${read_cnt} / ${ser.chapterCount} 卷"
+        "${read_cnt}/${ser.chapterCount} VOLS"
     } else {
-        "${ser.chapterCount} 卷"
+        "${pad2(ser.chapterCount)} VOLS"
     }
     let ratio: f32 = if read_cnt > 0 && ser.chapterCount > 0 {
         let done = read_cnt.to_f32() / ser.chapterCount.to_f32()
@@ -771,18 +839,22 @@ priv fn draw_cover_card(s: State, mut v: native.View<Msg>, key: str, ser: Series
         if ser.chapterCount > 0 {
             let done = (p.chapterIndex + 1).to_f32() / ser.chapterCount.to_f32()
             if done > 1.0 { 1.0 } else if done < 0.08 { 0.08 } else { done }
-        } else { 0.15 }
+        } else { 0.14 }
     } else { 0.0 }
     let show_bar = has_prog || read_cnt > 0
 
-    v.col(key, native.Style { flex: 1.0, gap: 6.0 }) { v =>
+    v.col(key, native.Style {
+        flex: 1.0,
+        gap: 7.0,
+        press_scale: 0.965,
+    }) { v =>
         v.on_press(.OpenSeries(ser.id.clone()))
         v.col("cover_box", native.Style {
-            aspect: 0.68,
-            radius: 10.0,
-            background: SURFACE,
+            aspect: 0.69,
+            radius: 3.0,
+            background: INK_SURFACE,
             border_width: 1.0,
-            border_color: BORDER,
+            border_color: HAIRLINE,
             overflow: .Hidden,
             justify: .End,
         }) { v =>
@@ -795,16 +867,28 @@ priv fn draw_cover_card(s: State, mut v: native.View<Msg>, key: str, ser: Series
                     left: 0.0,
                 })
             } else {
-                v.col("placeholder", native.Style { flex: 1.0, justify: .Center, align: .Center, padding: 8.0 }) { v =>
-                    v.lines("ph_title", title.clone(), 3, native.Style {
-                        color: SUBTLE,
-                        font_size: 13.0,
+                v.col("placeholder", native.Style {
+                    flex: 1.0,
+                    justify: .Between,
+                    padding: 10.0,
+                }) { v =>
+                    v.space("ph_mark", native.Style { width: 14.0, height: 2.0, background: CRIMSON })
+                    v.lines("ph_title", title.clone(), 4, native.Style {
+                        color: PAPER_WHITE.fade(0.85),
+                        font_size: 12.0,
+                        line_height: 17.0,
                         weight: .Bold,
+                    })
+                    v.text("ph_vols", "${pad2(ser.chapterCount)} VOLS", native.Style {
+                        color: INK_MUTED,
+                        font_size: 10.0,
+                        font: .Mono,
                     })
                 }
             }
+            draw_book_spine(mut v, "spine")
             if show_bar {
-                v.row("prog_track", native.Style { height: 3.0, background: BG.fade(0.55) }) { v =>
+                v.row("prog_track", native.Style { height: 2.5, background: PITCH_BLACK.fade(0.55) }) { v =>
                     v.space("prog_fill", native.Style { flex: ratio, background: CRIMSON })
                     if ratio < 1.0 {
                         v.space("prog_rest", native.Style { flex: 1.0 - ratio })
@@ -812,27 +896,32 @@ priv fn draw_cover_card(s: State, mut v: native.View<Msg>, key: str, ser: Series
                 }
             }
         }
-        v.lines("title", title, 2, native.Style {
-            color: native.WHITE,
-            font_size: 13.0,
-            line_height: 17.0,
-            weight: .Semibold,
-        })
-        v.lines("meta", sub_text, 1, native.Style {
-            color: MUTED,
-            font_size: 11.0,
-        })
+        v.col("meta_col", native.Style { gap: 2.0 }) { v =>
+            v.lines("title", title, 2, native.Style {
+                color: PAPER_WHITE,
+                font_size: 12.5,
+                line_height: 16.5,
+                weight: .Semibold,
+            })
+            v.lines("meta", sub_text, 1, native.Style {
+                color: if has_prog { INK_SUB } else { INK_MUTED },
+                font_size: 10.5,
+                font: .Mono,
+                tabular: true,
+            })
+        }
     }
 }
 
 priv fn draw_library(s: State, mut v: native.View<Msg>) {
-    let top_pad = v.env.top + 14.0
-    let bot_pad = v.env.bottom + 24.0
+    let top_pad = v.env.top + 12.0
+    let bot_pad = v.env.bottom + 28.0
     let indices = filtered_indices(s.series.view_of(), s.scraped.view_of(), s.search_query)
     let update_dot = has_pending_update(s)
+    let search_t = v.spring("search_open", if s.search_open { 1.0 } else { 0.0 }, MOTION_CRISP)
 
-    v.col("library", native.Style { flex: 1.0, background: BG }) { v =>
-        // Top minimal header
+    v.col("library", native.Style { flex: 1.0, background: INK_BG }) { v =>
+        // Minimal editorial masthead — zero gray button bricks, pull-to-refresh replaces refresh button
         v.row("topbar", native.Style {
             padding_top: top_pad,
             padding_bottom: 12.0,
@@ -840,58 +929,66 @@ priv fn draw_library(s: State, mut v: native.View<Msg>) {
             justify: .Between,
             align: .Center,
         }) { v =>
-            v.col("brand", native.Style { gap: 2.0 }) { v =>
+            v.row("brand", native.Style { gap: 8.0, align: .Center }) { v =>
+                icon_slash_mark(mut v, "brand_slash")
                 v.text("app_name", "Just Manga", native.Style {
-                    color: native.WHITE,
-                    font_size: 26.0,
-                    weight: .Bold,
+                    color: PAPER_WHITE,
+                    font_size: 22.0,
+                    weight: .Heavy,
                     letter_spacing: -0.6,
                 })
                 if s.has_all_files && s.series.len() > 0 {
-                    v.text("count", "${s.series.len()} 部漫画", native.Style {
-                        color: MUTED,
+                    v.text("count", pad2(s.series.len()), native.Style {
+                        color: INK_MUTED,
                         font_size: 12.0,
+                        font: .Mono,
+                        weight: .Semibold,
                         tabular: true,
+                        margin_top: 3.0,
                     })
                 }
             }
-            v.row("top_actions", native.Style { gap: 8.0, align: .Center }) { v =>
-                v.button("search_btn", if s.search_open { "收起" } else { "搜索" }, .ToggleSearch, native.Style {
-                    padding_x: 12.0,
-                    padding_y: 8.0,
-                    radius: 10.0,
-                    background: SURFACE_ALT,
-                    color: native.WHITE,
-                    font_size: 13.0,
-                    weight: .Semibold,
-                })
-                v.button("refresh_btn", if s.scanning { "扫描中" } else { "刷新" }, .ScanNow, native.Style {
-                    padding_x: 12.0,
-                    padding_y: 8.0,
-                    radius: 10.0,
-                    background: SURFACE_ALT,
-                    color: native.WHITE,
-                    font_size: 13.0,
-                    weight: .Semibold,
-                })
-                v.col("settings_wrap", native.Style {}) { v =>
-                    v.button("settings_btn", "设置", .OpenSettings, native.Style {
-                        padding_x: 12.0,
-                        padding_y: 8.0,
-                        radius: 10.0,
-                        background: SURFACE_ALT,
-                        color: native.WHITE,
-                        font_size: 13.0,
-                        weight: .Semibold,
-                    })
+            v.row("top_actions", native.Style { gap: 4.0, align: .Center }) { v =>
+                v.col("search_btn", native.Style {
+                    width: 40.0,
+                    height: 40.0,
+                    justify: .Center,
+                    align: .Center,
+                    press_scale: 0.88,
+                }) { v =>
+                    v.on_press(.ToggleSearch)
+                    v.label(if s.search_open { "收起搜索" } else { "搜索漫画" })
+                    if s.search_open {
+                        icon_close(mut v, "ico_close", CRIMSON)
+                    } else {
+                        icon_search(mut v, "ico_search", PAPER_WHITE)
+                    }
+                }
+                v.col("settings_wrap", native.Style {
+                    width: 40.0,
+                    height: 40.0,
+                    justify: .Center,
+                    align: .Center,
+                }) { v =>
+                    v.col("settings_btn", native.Style {
+                        width: 40.0,
+                        height: 40.0,
+                        justify: .Center,
+                        align: .Center,
+                        press_scale: 0.88,
+                    }) { v =>
+                        v.on_press(.OpenSettings)
+                        v.label("打开设置")
+                        icon_settings(mut v, "ico_set", PAPER_WHITE)
+                    }
                     if update_dot {
                         v.space("update_dot", native.Style {
                             position: .Absolute,
-                            top: 2.0,
-                            right: 2.0,
-                            width: 7.0,
-                            height: 7.0,
-                            radius: 4.0,
+                            top: 8.0,
+                            right: 7.0,
+                            width: 6.0,
+                            height: 6.0,
+                            radius: 3.0,
                             background: CRIMSON,
                         })
                     }
@@ -899,33 +996,51 @@ priv fn draw_library(s: State, mut v: native.View<Msg>) {
             }
         }
 
-        if s.search_open {
-            v.row("search_bar", native.Style { padding_x: 18.0, padding_bottom: 12.0, gap: 8.0, align: .Center }) { v =>
-                v.field("search_input", s.search_query.clone(), native.Field {
-                    placeholder: "搜索书名、作者或标签...",
-                    autocorrect: false,
-                    return_key: .Search,
-                    tint: CRIMSON,
-                }, native.Style {
-                    flex: 1.0,
-                    height: 44.0,
-                    padding_x: 14.0,
-                    radius: 12.0,
-                    background: SURFACE,
-                    border_width: 1.0,
-                    border_color: BORDER,
-                    color: native.WHITE,
-                    font_size: 15.0,
-                }) { move t => .SetSearch(move t) }
-                if s.search_query.len() > 0 {
-                    v.button("clear_search", "清空", .ClearSearch, native.Style {
-                        padding_x: 12.0,
-                        padding_y: 11.0,
-                        radius: 10.0,
-                        background: SURFACE_ALT,
-                        color: SUBTLE,
-                        font_size: 13.0,
-                    })
+        // Thin masthead rule
+        v.space("top_rule", native.Style { height: 1.0, margin_x: 18.0, background: HAIRLINE })
+
+        // Spring-animated editorial underline search bar
+        if s.search_open || search_t > 0.02 {
+            v.col("search_wrap", native.Style {
+                height: 54.0 * search_t,
+                opacity: search_t,
+                overflow: .Hidden,
+                padding_x: 18.0,
+                justify: .Center,
+            }) { v =>
+                v.row("search_bar", native.Style {
+                    height: 42.0,
+                    border_bottom: 1.0,
+                    border_color: if s.search_query.len() > 0 { CRIMSON } else { HAIRLINE_STRONG },
+                    align: .Center,
+                    gap: 8.0,
+                }) { v =>
+                    icon_search(mut v, "sb_ico", INK_MUTED)
+                    v.field("search_input", s.search_query.clone(), native.Field {
+                        placeholder: "书名、作者或标签...",
+                        placeholder_color: INK_MUTED,
+                        autocorrect: false,
+                        return_key: .Search,
+                        tint: CRIMSON,
+                    }, native.Style {
+                        flex: 1.0,
+                        height: 40.0,
+                        color: PAPER_WHITE,
+                        font_size: 14.5,
+                    }) { move t => .SetSearch(move t) }
+                    if s.search_query.len() > 0 {
+                        v.col("clear_search", native.Style {
+                            width: 32.0,
+                            height: 32.0,
+                            justify: .Center,
+                            align: .Center,
+                            press_scale: 0.88,
+                        }) { v =>
+                            v.on_press(.ClearSearch)
+                            v.label("清空搜索")
+                            icon_close(mut v, "clr_ico", INK_SUB)
+                        }
+                    }
                 }
             }
         }
@@ -934,284 +1049,409 @@ priv fn draw_library(s: State, mut v: native.View<Msg>) {
             v.col("perm_empty", native.Style {
                 flex: 1.0,
                 justify: .Center,
-                padding_x: 24.0,
-                gap: 14.0,
+                padding_x: 28.0,
+                gap: 16.0,
             }) { v =>
-                v.text("perm_title", "需要本地文件访问权限", native.Style {
-                    color: native.WHITE,
-                    font_size: 20.0,
+                icon_tankobon_empty(mut v, "perm_art")
+                v.text("perm_kicker", "STORAGE ACCESS", native.Style {
+                    color: CRIMSON,
+                    font_size: 11.0,
+                    font: .Mono,
                     weight: .Bold,
+                    letter_spacing: 1.2,
                 })
-                v.text("perm_desc", "授权后，Just Manga 会直接高速读取你专属目录中的漫画，不扫描手机其他隐私文件。", native.Style {
-                    color: MUTED,
+                v.text("perm_title", "授权读取你的专属漫画目录", native.Style {
+                    color: PAPER_WHITE,
+                    font_size: 21.0,
+                    weight: .Heavy,
+                })
+                v.text("perm_desc", "Just Manga 仅读取你指定的本地目录，不扫描手机相册或其他隐私文件。", native.Style {
+                    color: INK_SUB,
                     font_size: 14.0,
-                    line_height: 21.0,
+                    line_height: 22.0,
                 })
-                v.button("grant_btn", "开启所有文件访问权限", .RequestAllFiles, native.Style {
-                    padding_y: 15.0,
-                    radius: 14.0,
+                v.row("grant_btn", native.Style {
+                    margin_top: 8.0,
+                    height: 48.0,
+                    padding_x: 20.0,
+                    radius: 4.0,
                     background: CRIMSON,
-                    color: native.WHITE,
-                    font_size: 15.0,
-                    weight: .Bold,
-                })
-            }
-        } else if s.series.len() == 0 {
-            v.col("empty_lib", native.Style {
-                flex: 1.0,
-                justify: .Center,
-                padding_x: 24.0,
-                gap: 14.0,
-            }) { v =>
-                v.text("empty_title", "专属漫画目录为空", native.Style {
-                    color: native.WHITE,
-                    font_size: 20.0,
-                    weight: .Bold,
-                })
-                v.text("empty_path", "当前专属目录：${s.library_dir}", native.Style {
-                    color: SUBTLE,
-                    font_size: 13.0,
-                    line_height: 20.0,
-                })
-                v.text("empty_hint", "把本地漫画文件夹或 CBZ / CBR / CB7 / EPUB / PDF 放入该目录，点刷新即可直接阅读。", native.Style {
-                    color: MUTED,
-                    font_size: 14.0,
-                    line_height: 21.0,
-                })
-                v.row("empty_actions", native.Style { gap: 10.0, margin_top: 6.0 }) { v =>
-                    v.button("empty_refresh", "重新扫描", .ScanNow, native.Style {
-                        flex: 1.0,
-                        padding_y: 14.0,
-                        radius: 12.0,
-                        background: CRIMSON,
-                        color: native.WHITE,
-                        font_size: 15.0,
+                    justify: .Between,
+                    align: .Center,
+                    press_scale: 0.98,
+                }) { v =>
+                    v.on_press(.RequestAllFiles)
+                    v.text("grant_lbl", "开启所有文件访问权限", native.Style {
+                        color: PAPER_WHITE,
+                        font_size: 14.5,
                         weight: .Bold,
                     })
-                    v.button("empty_cfg", "修改专属目录", .OpenSettings, native.Style {
-                        flex: 1.0,
-                        padding_y: 14.0,
-                        radius: 12.0,
-                        background: SURFACE_ALT,
-                        color: native.WHITE,
-                        font_size: 15.0,
-                        weight: .Semibold,
+                    icon_arrow_right(mut v, "grant_arr", PAPER_WHITE)
+                }
+            }
+        } else if s.series.len() == 0 {
+            v.refresh("empty_pull", s.scanning, CRIMSON, .ScanNow) { v =>
+                v.scroll("empty_scroll", native.Style { flex: 1.0, padding_x: 28.0, padding_top: 96.0, gap: 16.0 }) { v =>
+                    icon_tankobon_empty(mut v, "empty_art")
+                    v.text("empty_kicker", "EMPTY SHELF", native.Style {
+                        color: CRIMSON,
+                        font_size: 11.0,
+                        font: .Mono,
+                        weight: .Bold,
+                        letter_spacing: 1.2,
                     })
+                    v.text("empty_title", "书架还是空的", native.Style {
+                        color: PAPER_WHITE,
+                        font_size: 22.0,
+                        weight: .Heavy,
+                    })
+                    v.text("empty_path", s.library_dir.clone(), native.Style {
+                        color: PAPER_WHITE.fade(0.85),
+                        font_size: 12.5,
+                        font: .Mono,
+                        line_height: 19.0,
+                    })
+                    v.text("empty_hint", "把漫画文件夹或 CBZ / CBR / CB7 / EPUB / PDF 放进这个目录，下拉刷新即可直接阅读。", native.Style {
+                        color: INK_SUB,
+                        font_size: 13.5,
+                        line_height: 21.0,
+                    })
+                    v.row("empty_actions", native.Style { gap: 10.0, margin_top: 8.0 }) { v =>
+                        v.button("empty_refresh", "立即扫描", .ScanNow, native.Style {
+                            flex: 1.0,
+                            padding_y: 13.0,
+                            radius: 4.0,
+                            background: CRIMSON,
+                            color: PAPER_WHITE,
+                            font_size: 14.0,
+                            weight: .Bold,
+                            press_scale: 0.98,
+                        })
+                        v.button("empty_cfg", "更改目录", .OpenSettings, native.Style {
+                            flex: 1.0,
+                            padding_y: 13.0,
+                            radius: 4.0,
+                            background: INK_SURFACE,
+                            border_width: 1.0,
+                            border_color: HAIRLINE_STRONG,
+                            color: PAPER_WHITE,
+                            font_size: 14.0,
+                            weight: .Semibold,
+                            press_scale: 0.98,
+                        })
+                    }
                 }
             }
         } else {
-            v.scroll("shelf_scroll", native.Style {
-                flex: 1.0,
-                padding_x: 16.0,
-                padding_bottom: bot_pad,
-                gap: 16.0,
-            }) { v =>
-                if s.search_query.len() == 0 && s.progress.len() > 0 {
-                    let latest = s.progress[0]
-                    let lsi = find_series_index(s.series.view_of(), latest.seriesId)
-                    if lsi >= 0 {
-                        let latest_title = effective_title(s.series[lsi.to_u64()], s.scraped.view_of())
-                        v.row("resume_card", native.Style {
-                            background: SURFACE,
-                            radius: 14.0,
-                            padding: 14.0,
-                            border_width: 1.0,
-                            border_color: BORDER,
-                            justify: .Between,
-                            align: .Center,
-                            gap: 12.0,
-                        }) { v =>
-                            v.on_press(.ResumeLatest)
-                            v.col("resume_info", native.Style { flex: 1.0, gap: 3.0 }) { v =>
-                                v.text("resume_tag", "继续阅读", native.Style {
-                                    color: CRIMSON,
-                                    font_size: 11.0,
-                                    weight: .Bold,
-                                })
-                                v.lines("resume_title", latest_title, 1, native.Style {
-                                    color: native.WHITE,
-                                    font_size: 15.0,
-                                    weight: .Bold,
-                                })
-                                v.lines("resume_sub", "${latest.chapterTitle} · 第 ${latest.page + 1} 页", 1, native.Style {
-                                    color: MUTED,
-                                    font_size: 12.0,
-                                })
+            v.refresh("shelf_refresh", s.scanning, CRIMSON, .ScanNow) { v =>
+                v.scroll("shelf_scroll", native.Style {
+                    flex: 1.0,
+                    padding_x: 18.0,
+                    padding_top: 16.0,
+                    padding_bottom: bot_pad,
+                    gap: 20.0,
+                }) { v =>
+                    // Tankobon "Obi" (book belly-band) resume strip with mini cover thumbnail
+                    if s.search_query.len() == 0 && s.progress.len() > 0 {
+                        let latest = s.progress[0]
+                        let lsi = find_series_index(s.series.view_of(), latest.seriesId)
+                        if lsi >= 0 {
+                            let lser = s.series[lsi.to_u64()]
+                            let latest_title = effective_title(lser, s.scraped.view_of())
+                            let latest_cover = effective_cover(lser, s.scraped.view_of())
+                            v.row("resume_card", native.Style {
+                                background: INK_SURFACE,
+                                radius: 4.0,
+                                border_width: 1.0,
+                                border_color: HAIRLINE,
+                                overflow: .Hidden,
+                                align: .Center,
+                                press_scale: 0.985,
+                            }) { v =>
+                                v.on_press(.ResumeLatest)
+                                v.space("obi_stripe", native.Style { width: 3.0, height: 74.0, background: CRIMSON })
+                                v.row("obi_inner", native.Style {
+                                    flex: 1.0,
+                                    padding_x: 12.0,
+                                    padding_y: 10.0,
+                                    gap: 12.0,
+                                    align: .Center,
+                                }) { v =>
+                                    v.col("obi_thumb", native.Style {
+                                        width: 38.0,
+                                        height: 54.0,
+                                        radius: 2.0,
+                                        background: INK_ELEVATED,
+                                        overflow: .Hidden,
+                                    }) { v =>
+                                        if latest_cover.len() > 0 {
+                                            v.image("obi_img", latest_cover, .Cover, native.Style { flex: 1.0 })
+                                        }
+                                        draw_book_spine(mut v, "obi_spine")
+                                    }
+                                    v.col("resume_info", native.Style { flex: 1.0, gap: 3.0 }) { v =>
+                                        v.text("resume_tag", "CONTINUE · 继续阅读", native.Style {
+                                            color: CRIMSON,
+                                            font_size: 10.0,
+                                            font: .Mono,
+                                            weight: .Bold,
+                                            letter_spacing: 0.8,
+                                        })
+                                        v.lines("resume_title", latest_title, 1, native.Style {
+                                            color: PAPER_WHITE,
+                                            font_size: 14.5,
+                                            weight: .Bold,
+                                        })
+                                        v.lines("resume_sub", "${latest.chapterTitle}  ·  P.${pad2(latest.page + 1)}", 1, native.Style {
+                                            color: INK_MUTED,
+                                            font_size: 11.5,
+                                            font: .Mono,
+                                            tabular: true,
+                                        })
+                                    }
+                                    icon_arrow_right(mut v, "resume_go", PAPER_WHITE)
+                                }
                             }
-                            v.text("resume_go", "续读 →", native.Style {
-                                color: native.WHITE,
-                                font_size: 14.0,
+                        }
+                    }
+
+                    if indices.len() == 0 {
+                        v.col("no_match", native.Style { padding_y: 56.0, align: .Center, gap: 6.0 }) { v =>
+                            v.text("no_match_code", "NO MATCH", native.Style {
+                                color: CRIMSON,
+                                font_size: 11.0,
+                                font: .Mono,
                                 weight: .Bold,
+                                letter_spacing: 1.2,
+                            })
+                            v.text("no_match_text", "未找到与「${s.search_query}」匹配的漫画", native.Style {
+                                color: INK_MUTED,
+                                font_size: 13.5,
                             })
                         }
-                    }
-                }
-
-                if indices.len() == 0 {
-                    v.col("no_match", native.Style { padding_y: 48.0, align: .Center }) { v =>
-                        v.text("no_match_text", "未找到匹配「${s.search_query}」的漫画", native.Style {
-                            color: MUTED,
-                            font_size: 14.0,
-                        })
-                    }
-                } else {
-                    let row_start: u64 = 0
-                    while row_start < indices.len() {
-                        v.row("grid_row_${row_start}", native.Style { gap: 12.0, align: .Start }) { v =>
-                            let col: u64 = 0
-                            while col < 3 {
-                                let pos = row_start + col
-                                if pos < indices.len() {
-                                    let ser = s.series[indices[pos]]
-                                    draw_cover_card(s, mut v, "card_${ser.id}", ser)
-                                } else {
-                                    v.space("pad_${col}", native.Style { flex: 1.0 })
+                    } else {
+                        let row_start: u64 = 0
+                        while row_start < indices.len() {
+                            v.row("grid_row_${row_start}", native.Style { gap: 13.0, align: .Start }) { v =>
+                                let col: u64 = 0
+                                while col < 3 {
+                                    let pos = row_start + col
+                                    if pos < indices.len() {
+                                        let ser = s.series[indices[pos]]
+                                        draw_cover_card(s, mut v, "card_${ser.id}", ser)
+                                    } else {
+                                        v.space("pad_${col}", native.Style { flex: 1.0 })
+                                    }
+                                    col += 1
                                 }
-                                col += 1
                             }
+                            row_start += 3
                         }
-                        row_start += 3
                     }
                 }
             }
+        }
+
+        if s.screen is .Library {
+            draw_toast_overlay(s, mut v)
         }
     }
 }
 
 priv fn draw_detail(s: State, mut v: native.View<Msg>) {
-    let top_pad = v.env.top + 12.0
-    let bot_pad = v.env.bottom + 24.0
+    let top_pad = v.env.top + 8.0
+    let bot_pad = v.env.bottom + 28.0
     let si = find_series_index(s.series.view_of(), s.selected_series_id)
 
-    v.col("detail", native.Style { flex: 1.0, background: BG }) { v =>
+    v.col("detail", native.Style { flex: 1.0, background: INK_BG }) { v =>
+        // Clean editorial top bar without button bricks
         v.row("detail_bar", native.Style {
             padding_top: top_pad,
             padding_bottom: 10.0,
-            padding_x: 16.0,
+            padding_x: 12.0,
             justify: .Between,
             align: .Center,
-            gap: 12.0,
         }) { v =>
-            v.button("back_btn", "← 书架", .GoBack, native.Style {
-                padding_x: 12.0,
-                padding_y: 8.0,
-                radius: 10.0,
-                background: SURFACE_ALT,
-                color: native.WHITE,
-                font_size: 14.0,
-                weight: .Semibold,
-            })
+            v.col("back_btn", native.Style {
+                width: 40.0,
+                height: 40.0,
+                justify: .Center,
+                align: .Center,
+                press_scale: 0.88,
+            }) { v =>
+                v.on_press(.GoBack)
+                v.label("返回书架")
+                icon_back(mut v, "back_ico", PAPER_WHITE)
+            }
             if si >= 0 {
                 let ser = s.series[si.to_u64()]
                 let is_scraping = s.scrape_busy && s.scrape_series_id == ser.id
-                v.button("scrape_btn", if is_scraping { "刮削中..." } else { "刮削信息" }, .ManualScrape(ser.id.clone()), native.Style {
-                    padding_x: 12.0,
-                    padding_y: 8.0,
-                    radius: 10.0,
-                    background: SURFACE_ALT,
-                    color: SUBTLE,
-                    font_size: 13.0,
-                    weight: .Semibold,
-                })
+                v.row("scrape_btn", native.Style {
+                    height: 36.0,
+                    padding_x: 10.0,
+                    gap: 6.0,
+                    align: .Center,
+                    press_opacity: 0.6,
+                }) { v =>
+                    v.on_press(.ManualScrape(ser.id.clone()))
+                    if is_scraping {
+                        v.spinner("scrape_spin", CRIMSON)
+                    } else {
+                        icon_sync_meta(mut v, "scrape_ico", INK_SUB)
+                    }
+                    v.text("scrape_lbl", if is_scraping { "同步中" } else { "更新资料" }, native.Style {
+                        color: if is_scraping { CRIMSON } else { INK_SUB },
+                        font_size: 13.0,
+                        weight: .Medium,
+                    })
+                }
             }
         }
 
         if si < 0 {
             v.col("missing", native.Style { flex: 1.0, justify: .Center, align: .Center }) { v =>
-                v.text("missing_txt", "未找到该漫画", native.Style { color: MUTED, font_size: 15.0 })
+                v.text("missing_txt", "未找到该漫画", native.Style { color: INK_MUTED, font_size: 14.0 })
             }
         } else {
             let ser = s.series[si.to_u64()]
             let pi = find_progress_index(s.progress.view_of(), ser.id)
+            let read_cnt = count_read_in_series(ser, s.read_chapters.view_of())
             let title = effective_title(ser, s.scraped.view_of())
             let cover = effective_cover(ser, s.scraped.view_of())
             let author = effective_author(ser, s.scraped.view_of())
-            let genres = effective_genres(ser, s.scraped.view_of())
+            let genres = format_genres_editorial(effective_genres(ser, s.scraped.view_of()))
             let summary = effective_summary(ser, s.scraped.view_of())
-            let cta_label = if pi >= 0 {
+            let cta_main = if pi >= 0 { "继续阅读" } else { "开始阅读" }
+            let cta_sub = if pi >= 0 {
                 let p = s.progress[pi.to_u64()]
-                "继续阅读 · ${p.chapterTitle} · 第 ${p.page + 1} 页"
+                "${p.chapterTitle} · P.${pad2(p.page + 1)}"
             } else {
-                "开始阅读 · 共 ${ser.chapterCount} 卷"
+                "VOL.01 / 共 ${ser.chapterCount} 卷"
             }
 
             v.scroll("detail_scroll", native.Style {
                 flex: 1.0,
-                padding_x: 18.0,
                 padding_bottom: bot_pad,
-                gap: 18.0,
             }) { v =>
-                v.row("hero", native.Style { gap: 16.0, align: .Start }) { v =>
-                    v.col("hero_cover", native.Style {
-                        width: 118.0,
-                        aspect: 0.68,
-                        radius: 12.0,
-                        background: SURFACE,
-                        border_width: 1.0,
-                        border_color: BORDER,
-                        overflow: .Hidden,
+                // Soft ink gradient header backdrop transitioning seamlessly into INK_BG
+                v.col("hero_band", native.Style {
+                    padding_x: 18.0,
+                    padding_top: 8.0,
+                    padding_bottom: 20.0,
+                    background: native.rgb(0x131317),
+                    gradient_to: INK_BG,
+                    gradient_angle: 180.0,
+                    gap: 18.0,
+                }) { v =>
+                    v.row("hero", native.Style { gap: 16.0, align: .Start }) { v =>
+                        v.col("hero_cover", native.Style {
+                            width: 120.0,
+                            aspect: 0.69,
+                            radius: 3.0,
+                            background: INK_SURFACE,
+                            border_width: 1.0,
+                            border_color: HAIRLINE_STRONG,
+                            overflow: .Hidden,
+                            shadow_y: 12.0,
+                            shadow_blur: 24.0,
+                            shadow_color: PITCH_BLACK.fade(0.72),
+                        }) { v =>
+                            if cover.len() > 0 {
+                                v.image("hero_img", cover, .Cover, native.Style { flex: 1.0 })
+                            }
+                            draw_book_spine(mut v, "hero_spine")
+                        }
+                        v.col("hero_meta", native.Style { flex: 1.0, gap: 7.0, padding_top: 2.0 }) { v =>
+                            v.lines("hero_title", title, 3, native.Style {
+                                color: PAPER_WHITE,
+                                font_size: 20.0,
+                                line_height: 26.0,
+                                weight: .Heavy,
+                                letter_spacing: -0.3,
+                            })
+                            if author.len() > 0 {
+                                v.text("hero_author", "/ ${author}", native.Style {
+                                    color: INK_SUB,
+                                    font_size: 13.0,
+                                    weight: .Medium,
+                                })
+                            }
+                            if genres.len() > 0 {
+                                v.lines("hero_genres", genres, 2, native.Style {
+                                    color: INK_MUTED,
+                                    font_size: 11.5,
+                                    line_height: 17.0,
+                                })
+                            }
+                            v.row("hero_stats", native.Style { gap: 10.0, margin_top: 4.0, align: .Center }) { v =>
+                                v.text("hero_vols", "${pad2(ser.chapterCount)} VOLS", native.Style {
+                                    color: CRIMSON,
+                                    font_size: 11.5,
+                                    font: .Mono,
+                                    weight: .Bold,
+                                    tabular: true,
+                                })
+                                if read_cnt > 0 {
+                                    v.text("hero_read", "·  已读 ${read_cnt}", native.Style {
+                                        color: INK_MUTED,
+                                        font_size: 11.5,
+                                        font: .Mono,
+                                        tabular: true,
+                                    })
+                                }
+                            }
+                        }
+                    }
+
+                    // Editorial synopsis with thin left rule, tap to expand/collapse
+                    if summary.len() > 0 {
+                        v.row("summary_wrap", native.Style { gap: 10.0, align: .Stretch, press_opacity: 0.78 }) { v =>
+                            v.on_press(.ToggleSummary)
+                            v.space("summary_bar", native.Style { width: 2.0, background: HAIRLINE_STRONG })
+                            v.col("summary_col", native.Style { flex: 1.0, gap: 4.0 }) { v =>
+                                v.lines("summary", summary, if s.summary_expanded { 0 } else { 4 }, native.Style {
+                                    color: INK_SUB,
+                                    font_size: 13.0,
+                                    line_height: 20.0,
+                                })
+                            }
+                        }
+                    }
+
+                    // Single sharp primary CTA bar
+                    v.row("cta_read", native.Style {
+                        height: 50.0,
+                        padding_x: 18.0,
+                        radius: 4.0,
+                        background: CRIMSON,
+                        justify: .Between,
+                        align: .Center,
+                        gap: 12.0,
+                        press_scale: 0.985,
                     }) { v =>
-                        if cover.len() > 0 {
-                            v.image("hero_img", cover, .Cover, native.Style { flex: 1.0 })
-                        }
-                    }
-                    v.col("hero_meta", native.Style { flex: 1.0, gap: 6.0 }) { v =>
-                        v.lines("hero_title", title, 3, native.Style {
-                            color: native.WHITE,
-                            font_size: 21.0,
-                            line_height: 26.0,
-                            weight: .Bold,
-                        })
-                        if author.len() > 0 {
-                            v.text("hero_author", "作者：${author}", native.Style {
-                                color: SUBTLE,
-                                font_size: 13.0,
+                        v.on_press(.StartOrContinue(ser.id.clone()))
+                        v.row("cta_left", native.Style { flex: 1.0, gap: 10.0, align: .Center }) { v =>
+                            v.text("cta_main", cta_main, native.Style {
+                                color: PAPER_WHITE,
+                                font_size: 15.0,
+                                weight: .Bold,
                             })
-                        }
-                        if genres.len() > 0 {
-                            v.lines("hero_genres", genres, 2, native.Style {
-                                color: MUTED,
+                            v.lines("cta_sub", cta_sub, 1, native.Style {
+                                flex: 1.0,
+                                color: PAPER_WHITE.fade(0.82),
                                 font_size: 12.0,
+                                font: .Mono,
+                                tabular: true,
                             })
                         }
-                        v.text("hero_vols", "${ser.chapterCount} 卷本地资源", native.Style {
-                            color: CRIMSON,
-                            font_size: 12.0,
-                            weight: .Semibold,
-                        })
+                        icon_arrow_right(mut v, "cta_arr", PAPER_WHITE)
                     }
                 }
 
-                if summary.len() > 0 {
-                    v.lines("summary", summary, 5, native.Style {
-                        color: MUTED,
-                        font_size: 13.0,
-                        line_height: 20.0,
-                    })
-                }
+                // Book-index style chapter list: zero repetitive gray rounded cards
+                v.col("chapters_wrap", native.Style { padding_x: 18.0, padding_top: 4.0 }) { v =>
+                    draw_editorial_section(mut v, "chapters_hdr_row", "INDEX", "书目目录", "长按标记已读")
 
-                v.button("cta_read", cta_label, .StartOrContinue(ser.id.clone()), native.Style {
-                    padding_y: 15.0,
-                    radius: 14.0,
-                    background: CRIMSON,
-                    color: native.WHITE,
-                    font_size: 15.0,
-                    weight: .Bold,
-                    press_scale: 0.98,
-                })
-
-                v.col("chapters_wrap", native.Style { gap: 8.0 }) { v =>
-                    v.row("chapters_hdr_row", native.Style { justify: .Between, align: .Center }) { v =>
-                        v.text("chapters_hdr", "章节 / 单行本", native.Style {
-                            color: MUTED,
-                            font_size: 12.0,
-                            weight: .Bold,
-                        })
-                        v.text("chapters_tip", "长按可标记已读", native.Style {
-                            color: MUTED.fade(0.7),
-                            font_size: 11.0,
-                        })
-                    }
                     let ci: u64 = 0
                     while ci < ser.chapters.len() {
                         let ch = ser.chapters[ci]
@@ -1221,51 +1461,75 @@ priv fn draw_detail(s: State, mut v: native.View<Msg>) {
                             "已读"
                         } else if is_current {
                             let p = s.progress[pi.to_u64()]
-                            "读至 ${p.page + 1} 页"
+                            "P.${pad2(p.page + 1)}"
                         } else if ch.sizeMb > 0.0 {
-                            "${ch.format} · ${ch.sizeMb} MB"
+                            "${ch.format} · ${ch.sizeMb}M"
                         } else {
                             ch.format.clone()
                         }
-                        let row_bg = if is_current && !is_read { native.rgb(0x1C0E10) } else { SURFACE }
-                        let row_border = if is_current && !is_read { CRIMSON } else { BORDER }
-                        let title_color = if is_read { MUTED } else { native.WHITE }
-                        let meta_color = if is_read { MUTED.fade(0.75) } else if is_current { CRIMSON } else { MUTED }
+                        let row_bg = if is_current && !is_read { CRIMSON_TINT.fade(0.65) } else { native.CLEAR }
+                        let title_color = if is_read { INK_MUTED } else { PAPER_WHITE }
+                        let meta_color = if is_read { INK_MUTED.fade(0.8) } else if is_current { CRIMSON } else { INK_MUTED }
+
                         v.row("ch_${ch.id}", native.Style {
                             background: row_bg,
-                            border_width: 1.0,
-                            border_color: row_border,
-                            radius: 12.0,
-                            padding_x: 14.0,
-                            padding_y: 13.0,
-                            justify: .Between,
+                            border_bottom: 1.0,
+                            border_color: HAIRLINE,
+                            padding_y: 14.0,
+                            padding_right: 4.0,
                             align: .Center,
                             gap: 10.0,
+                            press_background: INK_SURFACE,
                         }) { v =>
                             v.on_press(.OpenChapter(ser.id.clone(), ci))
                             v.on_long_press(.PromptChapterRead(ser.id.clone(), ci))
+                            v.space("ch_mark", native.Style {
+                                width: 3.0,
+                                height: 20.0,
+                                radius: 1.0,
+                                background: if is_current && !is_read { CRIMSON } else { native.CLEAR },
+                            })
+                            v.text("ch_idx", pad2(ci + 1), native.Style {
+                                width: 26.0,
+                                color: if is_current && !is_read { CRIMSON } else { INK_MUTED },
+                                font_size: 12.0,
+                                font: .Mono,
+                                weight: if is_current && !is_read { .Bold } else { .Regular },
+                                tabular: true,
+                            })
                             v.lines("ch_title", ch.title.clone(), 1, native.Style {
                                 flex: 1.0,
                                 color: title_color,
                                 font_size: 14.0,
-                                weight: if is_current && !is_read { .Bold } else { .Semibold },
+                                weight: if is_current && !is_read { .Bold } else { .Medium },
                             })
-                            v.text("ch_meta", right_note, native.Style {
-                                color: meta_color,
-                                font_size: 12.0,
-                                tabular: true,
-                            })
+                            v.row("ch_right", native.Style { gap: 5.0, align: .Center }) { v =>
+                                if is_read {
+                                    icon_check(mut v, "ch_chk", INK_MUTED)
+                                }
+                                v.text("ch_meta", right_note, native.Style {
+                                    color: meta_color,
+                                    font_size: 11.5,
+                                    font: .Mono,
+                                    weight: if is_current && !is_read { .Bold } else { .Regular },
+                                    tabular: true,
+                                })
+                            }
                         }
                         ci += 1
                     }
                 }
             }
         }
+
+        if s.screen is .Detail {
+            draw_toast_overlay(s, mut v)
+        }
     }
 }
 
 priv fn draw_reader(s: State, mut v: native.View<Msg>) {
-    let top_pad = v.env.top + 10.0
+    let top_pad = v.env.top + 8.0
     let bot_pad = v.env.bottom + 14.0
     let path_json = escape_json_str(s.reader_chapter_path.clone())
     let mode_str = mode_code(s.reader_mode)
@@ -1273,13 +1537,29 @@ priv fn draw_reader(s: State, mut v: native.View<Msg>) {
     let jump_spec = "${s.reader_jump_page}:${s.reader_jump_nonce}"
     let props = "{\"chapterPath\":${path_json},\"readingMode\":\"${mode_str}\",\"initialPage\":${s.reader_initial_page},\"jumpSpec\":\"${jump_spec}\",\"volumeKeys\":${vol_str}}"
 
+    let shown_page = if s.scrub_active { s.scrub_page } else { s.reader_page }
     let page_display = if s.reader_total > 0 {
-        "${s.reader_page + 1} / ${s.reader_total}"
+        "${pad2(shown_page + 1)} / ${pad2(s.reader_total)}"
     } else {
-        "打开中..."
+        "..."
     }
 
-    v.col("reader_root", native.Style { flex: 1.0, background: BG }) { v =>
+    let hud_t = v.spring("hud_t", if s.reader_hud { 1.0 } else { 0.0 }, MOTION_CRISP)
+    let scrub_pop = v.spring("scrub_pop", if s.scrub_active { 1.0 } else { 0.0 }, MOTION_CRISP)
+    let panel_w = if v.env.width > 64.0 { v.env.width - 36.0 } else { 320.0 }
+    let track_w = if panel_w > 100.0 { panel_w - 92.0 } else { 200.0 }
+
+    let ratio: f32 = if s.reader_total > 1 {
+        let f = shown_page.to_f32() / (s.reader_total - 1).to_f32()
+        if f < 0.0 { 0.0 } else if f > 1.0 { 1.0 } else { f }
+    } else if s.reader_total == 1 {
+        1.0
+    } else {
+        0.0
+    }
+    let thumb_x = ratio * (if track_w > 12.0 { track_w - 12.0 } else { 0.0 })
+
+    v.col("reader_root", native.Style { flex: 1.0, background: PITCH_BLACK }) { v =>
         v.native("reader_canvas", "MangaReaderView", props, native.Style {
             position: .Absolute,
             top: 0.0,
@@ -1292,340 +1572,462 @@ priv fn draw_reader(s: State, mut v: native.View<Msg>) {
             v.on_event("onPageChange") { move e => .ReaderPageChanged(e.body.clone()) }
         }
 
-        if s.reader_hud {
+        if s.reader_hud || hud_t > 0.02 {
+            // Top thin gradient veil HUD
             v.row("hud_top", native.Style {
                 position: .Absolute,
                 top: 0.0,
                 left: 0.0,
                 right: 0.0,
                 padding_top: top_pad,
-                padding_bottom: 12.0,
-                padding_x: 16.0,
-                background: HUD_BG.fade(0.92),
+                padding_bottom: 18.0,
+                padding_x: 12.0,
+                background: PITCH_BLACK.fade(0.92),
+                gradient_to: PITCH_BLACK.fade(0.0),
+                gradient_angle: 180.0,
                 justify: .Between,
                 align: .Center,
-                gap: 10.0,
+                gap: 8.0,
+                opacity: hud_t,
+                move_y: -(1.0 - hud_t) * 64.0,
             }) { v =>
-                v.button("hud_back", "← 返回", .ExitReader, native.Style {
-                    padding_x: 12.0,
-                    padding_y: 8.0,
-                    radius: 10.0,
-                    background: SURFACE_ALT,
-                    color: native.WHITE,
-                    font_size: 13.0,
-                    weight: .Semibold,
-                })
+                v.col("hud_back", native.Style {
+                    width: 40.0,
+                    height: 40.0,
+                    justify: .Center,
+                    align: .Center,
+                    press_scale: 0.88,
+                }) { v =>
+                    v.on_press(.ExitReader)
+                    v.label("退出阅读")
+                    icon_back(mut v, "hb_ico", PAPER_WHITE)
+                }
                 v.col("hud_mid", native.Style { flex: 1.0, align: .Center, gap: 2.0 }) { v =>
                     v.lines("hud_title", s.reader_chapter_title.clone(), 1, native.Style {
-                        color: native.WHITE,
+                        color: PAPER_WHITE,
                         font_size: 14.0,
                         weight: .Bold,
                     })
-                    v.text("hud_perf", page_display, native.Style {
-                        color: MUTED,
-                        font_size: 12.0,
+                    v.text("hud_perf", page_display.clone(), native.Style {
+                        color: INK_SUB,
+                        font_size: 11.5,
+                        font: .Mono,
                         tabular: true,
                     })
                 }
-                v.button("hud_close", "隐藏", .ToggleHud, native.Style {
-                    padding_x: 12.0,
-                    padding_y: 8.0,
-                    radius: 10.0,
-                    background: SURFACE_ALT,
-                    color: SUBTLE,
-                    font_size: 13.0,
-                })
+                v.col("hud_mode_badge", native.Style {
+                    min_width: 40.0,
+                    height: 26.0,
+                    padding_x: 8.0,
+                    radius: 3.0,
+                    border_width: 1.0,
+                    border_color: HAIRLINE_STRONG,
+                    background: INK_BG.fade(0.75),
+                    justify: .Center,
+                    align: .Center,
+                }) { v =>
+                    v.text("hud_mode_txt", mode_name(s.reader_mode), native.Style {
+                        color: PAPER_WHITE,
+                        font_size: 11.0,
+                        weight: .Semibold,
+                    })
+                }
             }
 
+            // Floating page preview pill while dragging scrubber
+            if s.scrub_active || scrub_pop > 0.03 {
+                v.row("scrub_preview", native.Style {
+                    position: .Absolute,
+                    bottom: bot_pad + 128.0,
+                    left: 0.0,
+                    right: 0.0,
+                    justify: .Center,
+                    opacity: scrub_pop,
+                    move_y: (1.0 - scrub_pop) * 12.0,
+                }) { v =>
+                    v.row("scrub_pill", native.Style {
+                        padding_x: 16.0,
+                        padding_y: 8.0,
+                        radius: 4.0,
+                        background: INK_BG.fade(0.95),
+                        border_width: 1.0,
+                        border_color: CRIMSON,
+                        gap: 6.0,
+                        align: .Center,
+                    }) { v =>
+                        v.text("sp_p", "P.${pad2(shown_page + 1)}", native.Style {
+                            color: PAPER_WHITE,
+                            font_size: 16.0,
+                            font: .Mono,
+                            weight: .Bold,
+                            tabular: true,
+                        })
+                        v.text("sp_tot", "/ ${pad2(s.reader_total)}", native.Style {
+                            color: INK_MUTED,
+                            font_size: 13.0,
+                            font: .Mono,
+                            tabular: true,
+                        })
+                    }
+                }
+            }
+
+            // Bottom floating reader deck: drag scrubber + spring mode rail (zero -10/-1/+1/+10 buttons)
             v.col("hud_bottom", native.Style {
                 position: .Absolute,
                 bottom: 0.0,
                 left: 0.0,
                 right: 0.0,
-                padding_top: 14.0,
+                padding_top: 22.0,
                 padding_bottom: bot_pad,
-                padding_x: 16.0,
-                background: HUD_BG.fade(0.92),
+                padding_x: 18.0,
+                background: PITCH_BLACK.fade(0.0),
+                gradient_to: PITCH_BLACK.fade(0.95),
+                gradient_angle: 180.0,
                 gap: 12.0,
+                opacity: hud_t,
+                move_y: (1.0 - hud_t) * 116.0,
             }) { v =>
-                if s.reader_total > 0 {
-                    let frac = (s.reader_page + 1).to_f32() / s.reader_total.to_f32()
-                    let clamped = if frac > 1.0 { 1.0 } else if frac < 0.02 { 0.02 } else { frac }
-                    v.row("hud_prog", native.Style { height: 4.0, radius: 2.0, background: SURFACE_ALT, overflow: .Hidden }) { v =>
-                        v.space("hud_prog_fill", native.Style { flex: clamped, background: CRIMSON })
-                        if clamped < 1.0 {
-                            v.space("hud_prog_rest", native.Style { flex: 1.0 - clamped })
+                v.row("hud_scrubber_row", native.Style {
+                    height: 44.0,
+                    align: .Center,
+                    gap: 8.0,
+                }) { v =>
+                    v.col("prev_ch", native.Style {
+                        width: 38.0,
+                        height: 38.0,
+                        radius: 4.0,
+                        background: INK_SURFACE.fade(0.9),
+                        border_width: 1.0,
+                        border_color: HAIRLINE,
+                        justify: .Center,
+                        align: .Center,
+                        press_scale: 0.90,
+                    }) { v =>
+                        v.on_press(.StepChapter(-1))
+                        v.label("上一卷")
+                        icon_prev_vol(mut v, "ico_prev", PAPER_WHITE)
+                    }
+
+                    // Generous 44dp touch target wrapping a razor-thin 3dp crimson progress rail
+                    v.col("scrub_track_hit", native.Style {
+                        flex: 1.0,
+                        height: 44.0,
+                        justify: .Center,
+                    }) { v =>
+                        v.on_drag { d => .ScrubDrag(d, track_w) }
+                        v.col("scrub_rail_bg", native.Style {
+                            height: 3.0,
+                            radius: 1.5,
+                            background: PAPER_WHITE.fade(0.22),
+                            overflow: .Hidden,
+                        }) { v =>
+                            v.space("scrub_fill", native.Style {
+                                width: ratio * track_w,
+                                height: 3.0,
+                                background: CRIMSON,
+                            })
                         }
+                        v.space("scrub_thumb", native.Style {
+                            position: .Absolute,
+                            left: 0.0,
+                            width: 12.0,
+                            height: 12.0,
+                            radius: 6.0,
+                            background: PAPER_WHITE,
+                            border_width: 2.5,
+                            border_color: CRIMSON,
+                            move_x: thumb_x,
+                            scale: if s.scrub_active { 1.35 } else { 1.0 },
+                        })
+                    }
+
+                    v.col("next_ch", native.Style {
+                        width: 38.0,
+                        height: 38.0,
+                        radius: 4.0,
+                        background: INK_SURFACE.fade(0.9),
+                        border_width: 1.0,
+                        border_color: HAIRLINE,
+                        justify: .Center,
+                        align: .Center,
+                        press_scale: 0.90,
+                    }) { v =>
+                        v.on_press(.StepChapter(1))
+                        v.label("下一卷")
+                        icon_next_vol(mut v, "ico_next", PAPER_WHITE)
                     }
                 }
 
-                v.row("hud_nav", native.Style { gap: 8.0 }) { v =>
-                    v.button("prev_ch", "上卷", .StepChapter(-1), native.Style {
-                        flex: 1.0, padding_y: 10.0, radius: 10.0, background: SURFACE_ALT, color: SUBTLE, font_size: 13.0, weight: .Semibold,
-                    })
-                    v.button("jump_m10", "-10", .JumpDelta(-10), native.Style {
-                        flex: 1.0, padding_y: 10.0, radius: 10.0, background: SURFACE_ALT, color: native.WHITE, font_size: 13.0, weight: .Semibold,
-                    })
-                    v.button("jump_m1", "-1", .JumpDelta(-1), native.Style {
-                        flex: 1.0, padding_y: 10.0, radius: 10.0, background: SURFACE_ALT, color: native.WHITE, font_size: 13.0, weight: .Semibold,
-                    })
-                    v.button("jump_p1", "+1", .JumpDelta(1), native.Style {
-                        flex: 1.0, padding_y: 10.0, radius: 10.0, background: SURFACE_ALT, color: native.WHITE, font_size: 13.0, weight: .Semibold,
-                    })
-                    v.button("jump_p10", "+10", .JumpDelta(10), native.Style {
-                        flex: 1.0, padding_y: 10.0, radius: 10.0, background: SURFACE_ALT, color: native.WHITE, font_size: 13.0, weight: .Semibold,
-                    })
-                    v.button("next_ch", "下卷", .StepChapter(1), native.Style {
-                        flex: 1.0, padding_y: 10.0, radius: 10.0, background: SURFACE_ALT, color: SUBTLE, font_size: 13.0, weight: .Semibold,
-                    })
-                }
-
-                v.row("hud_modes", native.Style { gap: 8.0 }) { v =>
-                    draw_chip_btn(mut v, "rm_webtoon", "条漫", s.reader_mode is .Webtoon, .SetReaderMode(.Webtoon))
-                    draw_chip_btn(mut v, "rm_rtl", "日漫", s.reader_mode is .Rtl, .SetReaderMode(.Rtl))
-                    draw_chip_btn(mut v, "rm_ltr", "翻页", s.reader_mode is .Ltr, .SetReaderMode(.Ltr))
-                }
+                draw_mode_rail(mut v, "hud_modes", s.reader_mode, panel_w, true)
             }
+        }
+
+        if s.screen is .Reader {
+            draw_toast_overlay(s, mut v)
         }
     }
 }
 
 priv fn draw_settings(s: State, mut v: native.View<Msg>) {
-    let top_pad = v.env.top + 12.0
-    let bot_pad = v.env.bottom + 24.0
+    let top_pad = v.env.top + 8.0
+    let bot_pad = v.env.bottom + 32.0
     let has_upd = has_pending_update(s)
+    let rail_w = if v.env.width > 64.0 { v.env.width - 36.0 } else { 320.0 }
 
-    v.col("settings", native.Style { flex: 1.0, background: BG }) { v =>
+    v.col("settings", native.Style { flex: 1.0, background: INK_BG }) { v =>
         v.row("set_bar", native.Style {
             padding_top: top_pad,
-            padding_bottom: 12.0,
-            padding_x: 16.0,
+            padding_bottom: 10.0,
+            padding_x: 12.0,
             align: .Center,
-            gap: 12.0,
+            gap: 6.0,
         }) { v =>
-            v.button("set_back", "← 返回", .GoBack, native.Style {
-                padding_x: 12.0,
-                padding_y: 8.0,
-                radius: 10.0,
-                background: SURFACE_ALT,
-                color: native.WHITE,
-                font_size: 14.0,
-                weight: .Semibold,
-            })
+            v.col("set_back", native.Style {
+                width: 40.0,
+                height: 40.0,
+                justify: .Center,
+                align: .Center,
+                press_scale: 0.88,
+            }) { v =>
+                v.on_press(.GoBack)
+                v.label("返回书架")
+                icon_back(mut v, "sb_back", PAPER_WHITE)
+            }
             v.text("set_title", "设置", native.Style {
-                color: native.WHITE,
-                font_size: 20.0,
-                weight: .Bold,
+                color: PAPER_WHITE,
+                font_size: 19.0,
+                weight: .Heavy,
             })
         }
+        v.space("set_rule", native.Style { height: 1.0, margin_x: 18.0, background: HAIRLINE })
 
         v.scroll("set_scroll", native.Style {
             flex: 1.0,
             padding_x: 18.0,
+            padding_top: 20.0,
             padding_bottom: bot_pad,
-            gap: 18.0,
+            gap: 28.0,
         }) { v =>
-            // Update banner if a newer GitHub release is available
+            // Release update notice (crimson left rule, no bulky rounded box)
             if has_upd {
-                v.col("update_card", native.Style {
-                    background: native.rgb(0x1C0E10),
-                    radius: 16.0,
-                    padding: 16.0,
+                v.row("update_card", native.Style {
+                    background: CRIMSON_TINT,
                     border_width: 1.0,
-                    border_color: CRIMSON,
-                    gap: 10.0,
+                    border_color: CRIMSON.fade(0.45),
+                    radius: 4.0,
+                    overflow: .Hidden,
                 }) { v =>
-                    v.row("upd_hdr", native.Style { justify: .Between, align: .Center }) { v =>
-                        v.text("upd_title", "发现新版本 v${s.latest_version_name}", native.Style {
-                            color: native.WHITE,
-                            font_size: 15.0,
+                    v.space("upd_bar", native.Style { width: 3.0, background: CRIMSON })
+                    v.col("upd_body", native.Style { flex: 1.0, padding: 14.0, gap: 10.0 }) { v =>
+                        v.row("upd_hdr", native.Style { justify: .Between, align: .Center }) { v =>
+                            v.text("upd_title", "新版本 v${s.latest_version_name}", native.Style {
+                                color: PAPER_WHITE,
+                                font_size: 14.5,
+                                weight: .Bold,
+                            })
+                            v.text("upd_badge", "GITHUB", native.Style {
+                                color: CRIMSON,
+                                font_size: 10.5,
+                                font: .Mono,
+                                weight: .Bold,
+                                letter_spacing: 0.8,
+                            })
+                        }
+                        if s.latest_notes.len() > 0 {
+                            v.lines("upd_notes", s.latest_notes.clone(), 3, native.Style {
+                                color: INK_SUB,
+                                font_size: 12.5,
+                                line_height: 18.0,
+                            })
+                        }
+                        v.button("upd_dl", "下载最新安装包", .DownloadUpdate, native.Style {
+                            padding_y: 11.0,
+                            radius: 4.0,
+                            background: CRIMSON,
+                            color: PAPER_WHITE,
+                            font_size: 13.5,
                             weight: .Bold,
-                        })
-                        v.text("upd_badge", "GitHub", native.Style {
-                            color: CRIMSON,
-                            font_size: 12.0,
-                            weight: .Bold,
+                            press_scale: 0.98,
                         })
                     }
-                    if s.latest_notes.len() > 0 {
-                        v.lines("upd_notes", s.latest_notes.clone(), 3, native.Style {
-                            color: SUBTLE,
-                            font_size: 12.0,
-                            line_height: 18.0,
-                        })
-                    }
-                    v.button("upd_dl", "下载最新安装包", .DownloadUpdate, native.Style {
-                        padding_y: 12.0,
-                        radius: 10.0,
-                        background: CRIMSON,
-                        color: native.WHITE,
-                        font_size: 14.0,
-                        weight: .Bold,
-                    })
                 }
             }
 
-            // Dedicated folder setting (NO full-disk scanning)
-            v.col("dir_card", native.Style {
-                background: SURFACE,
-                radius: 16.0,
-                padding: 16.0,
-                border_width: 1.0,
-                border_color: BORDER,
-                gap: 10.0,
-            }) { v =>
-                v.text("dir_hdr", "专属漫画目录", native.Style {
-                    color: native.WHITE,
-                    font_size: 15.0,
-                    weight: .Bold,
-                })
-                v.text("dir_hint", "Just Manga 只读取此专属目录，不会扫描手机其他文件夹。将漫画放入此处即可自动识别。", native.Style {
-                    color: MUTED,
-                    font_size: 12.0,
+            // 01 / Dedicated library folder (editorial grouped list, no generic rounded card)
+            v.col("dir_card", native.Style { gap: 12.0 }) { v =>
+                draw_editorial_section(mut v, "sec_dir", "01", "专属漫画目录", "本地直读")
+                v.text("dir_hint", "仅扫描此目录内的漫画，不访问手机其他隐私文件夹。", native.Style {
+                    color: INK_MUTED,
+                    font_size: 12.5,
                     line_height: 18.0,
                 })
                 v.field("dir_input", s.library_dir_input.clone(), native.Field {
                     placeholder: "/storage/emulated/0/Just Manga",
+                    placeholder_color: INK_MUTED,
                     autocorrect: false,
                     return_key: .Done,
                     tint: CRIMSON,
                 }, native.Style {
                     height: 44.0,
                     padding_x: 12.0,
-                    radius: 10.0,
-                    background: BG,
+                    radius: 4.0,
+                    background: INK_SURFACE,
                     border_width: 1.0,
-                    border_color: BORDER,
-                    color: native.WHITE,
+                    border_color: HAIRLINE_STRONG,
+                    color: PAPER_WHITE,
                     font_size: 13.0,
+                    font: .Mono,
                 }) { move t => .SetLibraryDirInput(move t) }
                 v.on_submit(.ApplyLibraryDir)
-                v.row("dir_btns", native.Style { gap: 8.0 }) { v =>
+                v.row("dir_btns", native.Style { gap: 10.0 }) { v =>
                     v.button("save_dir", "保存并扫描", .ApplyLibraryDir, native.Style {
                         flex: 1.0,
                         padding_y: 12.0,
-                        radius: 10.0,
+                        radius: 4.0,
                         background: CRIMSON,
-                        color: native.WHITE,
-                        font_size: 14.0,
+                        color: PAPER_WHITE,
+                        font_size: 13.5,
                         weight: .Bold,
+                        press_scale: 0.98,
                     })
-                    v.button("reset_dir", "默认目录", .UsePresetDir(s.default_library_dir.clone()), native.Style {
-                        padding_x: 14.0,
+                    v.button("reset_dir", "恢复默认", .UsePresetDir(s.default_library_dir.clone()), native.Style {
+                        padding_x: 16.0,
                         padding_y: 12.0,
-                        radius: 10.0,
-                        background: SURFACE_ALT,
-                        color: SUBTLE,
-                        font_size: 13.0,
-                        weight: .Semibold,
+                        radius: 4.0,
+                        background: INK_SURFACE,
+                        border_width: 1.0,
+                        border_color: HAIRLINE_STRONG,
+                        color: INK_SUB,
+                        font_size: 13.5,
+                        weight: .Medium,
+                        press_scale: 0.98,
                     })
                 }
             }
 
-            // One-tap batch scrape all manga (kept cleanly inside Settings to preserve bookshelf minimalism)
-            v.col("scrape_card", native.Style {
-                background: SURFACE,
-                radius: 16.0,
-                padding: 16.0,
-                border_width: 1.0,
-                border_color: BORDER,
-                gap: 10.0,
-            }) { v =>
-                v.text("scrape_hdr", "漫画信息刮削", native.Style {
-                    color: native.WHITE,
-                    font_size: 15.0,
-                    weight: .Bold,
-                })
-                v.text("scrape_hint", "从 Bangumi 自动获取并更新所有漫画的标题、作者、类型、简介与高清封面。", native.Style {
-                    color: MUTED,
-                    font_size: 12.0,
-                    line_height: 18.0,
-                })
-                let scrape_btn_label = if s.scrape_all_active {
-                    "正在刮削 ${s.scrape_all_index + 1} / ${s.scrape_all_total}..."
-                } else {
-                    "一键刮削全部漫画（共 ${s.series.len()} 部）"
-                }
-                v.button("scrape_all_btn", scrape_btn_label, .ScrapeAllStart, native.Style {
-                    padding_y: 12.0,
-                    radius: 10.0,
-                    background: if s.scrape_all_active { SURFACE_ALT } else { CRIMSON },
-                    color: native.WHITE,
-                    font_size: 14.0,
-                    weight: .Bold,
-                })
-            }
-
-            // Default reading mode
-            v.col("mode_card", native.Style {
-                background: SURFACE,
-                radius: 16.0,
-                padding: 16.0,
-                border_width: 1.0,
-                border_color: BORDER,
-                gap: 10.0,
-            }) { v =>
-                v.text("mode_hdr", "默认阅读模式", native.Style {
-                    color: native.WHITE,
-                    font_size: 15.0,
-                    weight: .Bold,
-                })
-                v.row("mode_row", native.Style { gap: 8.0 }) { v =>
-                    draw_chip_btn(mut v, "dm_webtoon", "条漫", s.default_mode is .Webtoon, .SetDefaultMode(.Webtoon))
-                    draw_chip_btn(mut v, "dm_rtl", "日漫", s.default_mode is .Rtl, .SetDefaultMode(.Rtl))
-                    draw_chip_btn(mut v, "dm_ltr", "翻页", s.default_mode is .Ltr, .SetDefaultMode(.Ltr))
-                }
-            }
-
-            // Hardware volume key paging
-            v.row("vol_card", native.Style {
-                background: SURFACE,
-                radius: 16.0,
-                padding: 16.0,
-                border_width: 1.0,
-                border_color: BORDER,
-                justify: .Between,
-                align: .Center,
-            }) { v =>
-                v.col("vol_text", native.Style { gap: 2.0 }) { v =>
-                    v.text("vol_title", "音量键翻页", native.Style { color: native.WHITE, font_size: 15.0, weight: .Bold })
-                    v.text("vol_sub", "音量下键下一页，音量上键上一页", native.Style { color: MUTED, font_size: 12.0 })
-                }
-                v.switch("vol_sw", s.volume_keys, CRIMSON) { on_v => .SetVolumeKeys(on_v) }
-                v.label("音量键翻页")
-            }
-
-            // Version, manual update check & cache cleanup
-            v.col("about_card", native.Style {
-                background: SURFACE,
-                radius: 16.0,
-                padding: 16.0,
-                border_width: 1.0,
-                border_color: BORDER,
-                gap: 12.0,
-            }) { v =>
-                v.row("ver_row", native.Style {
+            // 02 / Reading preferences
+            v.col("mode_card", native.Style { gap: 14.0 }) { v =>
+                draw_editorial_section(mut v, "sec_read", "02", "阅读偏好", "")
+                draw_mode_rail(mut v, "mode_row", s.default_mode, rail_w, false)
+                v.row("vol_card", native.Style {
+                    padding_y: 10.0,
+                    border_top: 1.0,
+                    border_color: HAIRLINE,
                     justify: .Between,
                     align: .Center,
-                    padding_y: 4.0,
                 }) { v =>
-                    v.on_press(.CheckUpdateManual)
-                    v.text("ver_label", "版本与更新", native.Style { color: MUTED, font_size: 14.0 })
-                    v.text("ver_val", if s.update_checking { "正在检查..." } else if has_upd { "v${APP_VERSION} → v${s.latest_version_name}" } else { "v${APP_VERSION} · 检查更新" }, native.Style {
-                        color: if has_upd { CRIMSON } else { native.WHITE },
-                        font_size: 13.0,
-                        weight: .Semibold,
+                    v.col("vol_text", native.Style { gap: 3.0 }) { v =>
+                        v.text("vol_title", "音量键翻页", native.Style {
+                            color: PAPER_WHITE,
+                            font_size: 14.5,
+                            weight: .Semibold,
+                        })
+                        v.text("vol_sub", "音量下键下一页，音量上键上一页", native.Style {
+                            color: INK_MUTED,
+                            font_size: 12.0,
+                        })
+                    }
+                    v.switch("vol_sw", s.volume_keys, CRIMSON) { on_v => .SetVolumeKeys(on_v) }
+                    v.label("音量键翻页")
+                }
+            }
+
+            // 03 / Metadata, cache & updates
+            v.col("scrape_card", native.Style { gap: 2.0 }) { v =>
+                draw_editorial_section(mut v, "sec_data", "03", "资料与版本", "BANGUMI · GITHUB")
+
+                // One-tap batch scrape all manga
+                v.row("scrape_all_btn", native.Style {
+                    padding_y: 15.0,
+                    border_bottom: 1.0,
+                    border_color: HAIRLINE,
+                    justify: .Between,
+                    align: .Center,
+                    gap: 12.0,
+                    press_background: INK_SURFACE,
+                }) { v =>
+                    v.on_press(.ScrapeAllStart)
+                    v.col("sa_col", native.Style { flex: 1.0, gap: 3.0 }) { v =>
+                        v.text("sa_title", "一键刮削全部漫画", native.Style {
+                            color: PAPER_WHITE,
+                            font_size: 14.5,
+                            weight: .Semibold,
+                        })
+                        v.text("sa_sub", "从 Bangumi 更新书名、作者、类型、简介与高清封面", native.Style {
+                            color: INK_MUTED,
+                            font_size: 12.0,
+                        })
+                    }
+                    v.text("sa_val", if s.scrape_all_active {
+                        "${pad2(s.scrape_all_index + 1)} / ${pad2(s.scrape_all_total)}"
+                    } else {
+                        "${pad2(s.series.len())} 部"
+                    }, native.Style {
+                        color: CRIMSON,
+                        font_size: 12.5,
+                        font: .Mono,
+                        weight: .Bold,
+                        tabular: true,
                     })
                 }
-                v.button("clear_cache", "清理封面与临时解压缓存", .ClearCache, native.Style {
-                    padding_y: 12.0,
-                    radius: 10.0,
-                    background: SURFACE_ALT,
-                    color: SUBTLE,
-                    font_size: 14.0,
-                    weight: .Semibold,
-                })
+
+                // Clear cache
+                v.row("clear_cache", native.Style {
+                    padding_y: 15.0,
+                    border_bottom: 1.0,
+                    border_color: HAIRLINE,
+                    justify: .Between,
+                    align: .Center,
+                    press_background: INK_SURFACE,
+                }) { v =>
+                    v.on_press(.ClearCache)
+                    v.text("cc_title", "清理封面与临时缓存", native.Style {
+                        color: PAPER_WHITE,
+                        font_size: 14.5,
+                        weight: .Medium,
+                    })
+                    v.text("cc_act", "清理", native.Style {
+                        color: INK_MUTED,
+                        font_size: 12.5,
+                    })
+                }
+
+                // Version & manual update check
+                v.row("ver_row", native.Style {
+                    padding_y: 15.0,
+                    border_bottom: 1.0,
+                    border_color: HAIRLINE,
+                    justify: .Between,
+                    align: .Center,
+                    gap: 10.0,
+                    press_background: INK_SURFACE,
+                }) { v =>
+                    v.on_press(.CheckUpdateManual)
+                    v.text("ver_label", "版本与更新", native.Style {
+                        color: PAPER_WHITE,
+                        font_size: 14.5,
+                        weight: .Medium,
+                    })
+                    v.text("ver_val", if s.update_checking {
+                        "检查中..."
+                    } else if has_upd {
+                        "v${s.latest_version_name} 可用"
+                    } else {
+                        "v${APP_VERSION}"
+                    }, native.Style {
+                        color: if has_upd { CRIMSON } else { INK_MUTED },
+                        font_size: 12.0,
+                        font: .Mono,
+                        weight: if has_upd { .Bold } else { .Regular },
+                        tabular: true,
+                    })
+                }
             }
+        }
+
+        if s.screen is .Settings {
+            draw_toast_overlay(s, mut v)
         }
     }
 }
@@ -1663,40 +2065,37 @@ pub fn draw(s: State, mut v: native.View<Msg>) {
         v.call("dl_${s.download_nonce}", "manga", "openDownload", arg) { move r => .DownloadDone(r.ok, r.body.clone()) }
     }
 
+    // Real multi-screen native navigation stack for genuine slide/fullscreen transitions
     v.stack("nav") { v =>
-        v.screen("main", native.Screen { header: false, background: BG }) { v =>
-            if !(s.screen is .Library) || s.search_open {
+        v.screen("library", native.Screen { header: false, background: INK_BG }) { v =>
+            if s.screen is .Library && s.search_open {
                 v.on_back(.GoBack)
             }
-            v.col("app_root", native.Style { flex: 1.0, background: BG }) { v =>
-                match s.screen {
-                    .Library => draw_library(s, mut v)
-                    .Detail => draw_detail(s, mut v)
-                    .Reader => draw_reader(s, mut v)
-                    .Settings => draw_settings(s, mut v)
-                }
+            draw_library(s, mut v)
+        }
 
-                if s.toast.len() > 0 {
-                    v.row("toast", native.Style {
-                        position: .Absolute,
-                        bottom: v.env.bottom + 24.0,
-                        left: 24.0,
-                        right: 24.0,
-                        padding_x: 16.0,
-                        padding_y: 12.0,
-                        radius: 12.0,
-                        background: native.rgb(0x1E1E20),
-                        border_width: 1.0,
-                        border_color: BORDER,
-                        justify: .Center,
-                    }) { v =>
-                        v.text("toast_txt", s.toast.clone(), native.Style {
-                            color: native.WHITE,
-                            font_size: 13.0,
-                            weight: .Semibold,
-                        })
-                    }
-                }
+        if s.screen is .Detail || s.screen is .Reader {
+            v.screen("detail", native.Screen { header: false, background: INK_BG }) { v =>
+                v.on_back(.GoBack)
+                draw_detail(s, mut v)
+            }
+        }
+
+        if s.screen is .Reader {
+            v.screen("reader", native.Screen {
+                header: false,
+                presentation: .FullScreen,
+                background: PITCH_BLACK,
+            }) { v =>
+                v.on_back(.GoBack)
+                draw_reader(s, mut v)
+            }
+        }
+
+        if s.screen is .Settings {
+            v.screen("settings", native.Screen { header: false, background: INK_BG }) { v =>
+                v.on_back(.GoBack)
+                draw_settings(s, mut v)
             }
         }
     }

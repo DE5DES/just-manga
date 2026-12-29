@@ -30,4 +30,12 @@ models = models.replace(/pub const APP_VERSION: str = "[^"]+"/, `pub const APP_V
 models = models.replace(/pub const APP_VERSION_CODE: u64 = \d+/, `pub const APP_VERSION_CODE: u64 = ${verCode}`)
 fs.writeFileSync(modelsPath, models, 'utf8')
 
+const gradlePath = path.join(appRoot, 'android', 'app', 'build.gradle')
+if (fs.existsSync(gradlePath)) {
+  let gradle = fs.readFileSync(gradlePath, 'utf8')
+  gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${verCode}`)
+  gradle = gradle.replace(/versionName\s+"[^"]+"/, `versionName "${verName}"`)
+  fs.writeFileSync(gradlePath, gradle, 'utf8')
+}
+
 console.log(`Synced version -> ${verName} (versionCode=${verCode})`)

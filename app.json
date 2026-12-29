@@ -2,7 +2,7 @@
   "expo": {
     "name": "Just Manga",
     "slug": "just-manga",
-    "version": "2026.12.29-0552Z",
+    "version": "2026.12.29-1025Z",
     "scheme": "justmanga",
     "platforms": [
       "ios",
@@ -21,7 +21,7 @@
     },
     "android": {
       "package": "com.de5des.justmanga",
-      "versionCode": 29975392,
+      "versionCode": 29975665,
       "adaptiveIcon": {
         "backgroundColor": "#000000",
         "foregroundImage": "./assets/android-icon-foreground.png",

@@ -1,5 +1,6 @@
 package com.de5des.justmanga
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -10,6 +11,7 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 
 class ZoomablePageView(context: Context) : View(context) {
   var onCenterTap: (() -> Unit)? = null
@@ -32,6 +34,7 @@ class ZoomablePageView(context: Context) : View(context) {
   private var lastTouchX = 0f
   private var lastTouchY = 0f
   private var isDragging = false
+  private var zoomAnim: ValueAnimator? = null
 
   private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
   private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -43,6 +46,7 @@ class ZoomablePageView(context: Context) : View(context) {
     context,
     object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
       override fun onScale(detector: ScaleGestureDetector): Boolean {
+        zoomAnim?.cancel()
         val factor = detector.scaleFactor
         val nextScale = (userScale * factor).coerceIn(minScale, maxScale)
         val delta = nextScale / userScale
@@ -66,16 +70,9 @@ class ZoomablePageView(context: Context) : View(context) {
     object : GestureDetector.SimpleOnGestureListener() {
       override fun onDoubleTap(e: MotionEvent): Boolean {
         if (userScale > 1.25f) {
-          resetZoom()
+          animateZoomTo(1f, width * 0.5f, height * 0.5f, resetCenter = true)
         } else {
-          val target = 2.35f
-          val delta = target / userScale
-          userScale = target
-          transX = e.x - (e.x - transX) * delta
-          transY = e.y - (e.y - transY) * delta
-          clampTranslation()
-          updateMatrix()
-          invalidate()
+          animateZoomTo(2.35f, e.x, e.y, resetCenter = false)
         }
         return true
       }
@@ -113,11 +110,53 @@ class ZoomablePageView(context: Context) : View(context) {
   }
 
   fun resetZoom() {
+    zoomAnim?.cancel()
     resetZoomInternal()
     invalidate()
   }
 
+  private fun animateZoomTo(targetScale: Float, focusX: Float, focusY: Float, resetCenter: Boolean) {
+    val bmp = bitmap ?: return
+    zoomAnim?.cancel()
+    val startScale = userScale
+    val startX = transX
+    val startY = transY
+
+    val endX: Float
+    val endY: Float
+    if (resetCenter) {
+      val scaledW = bmp.width * baseScale
+      val scaledH = bmp.height * baseScale
+      endX = (width - scaledW) * 0.5f
+      endY = (height - scaledH) * 0.5f
+    } else {
+      val delta = targetScale / startScale
+      val totalScale = baseScale * targetScale
+      val contentW = bmp.width * totalScale
+      val contentH = bmp.height * totalScale
+      val rawX = focusX - (focusX - startX) * delta
+      val rawY = focusY - (focusY - startY) * delta
+      endX = if (contentW <= width) (width - contentW) * 0.5f else rawX.coerceIn(width - contentW, 0f)
+      endY = if (contentH <= height) (height - contentH) * 0.5f else rawY.coerceIn(height - contentH, 0f)
+    }
+
+    zoomAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+      duration = 200L
+      interpolator = DecelerateInterpolator(2.2f)
+      addUpdateListener { anim ->
+        val t = anim.animatedValue as Float
+        userScale = startScale + (targetScale - startScale) * t
+        transX = startX + (endX - startX) * t
+        transY = startY + (endY - startY) * t
+        updateMatrix()
+        invalidate()
+      }
+      start()
+    }
+  }
+
   private fun resetZoomInternal() {
+    zoomAnim?.cancel()
     userScale = 1f
     val bmp = bitmap
     if (bmp == null || width <= 0 || height <= 0) {
