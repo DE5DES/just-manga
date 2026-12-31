@@ -8,6 +8,8 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import java.util.zip.ZipFile
 
 data class ScannedChapter(
@@ -31,6 +33,22 @@ data class ScannedSeries(
 )
 
 object MangaLibraryScanner {
+  private const val MAX_SCAN_THREADS = 4
+
+  private data class CachedIndexEntry(
+    val path: String,
+    val dirMtime: Long,
+    val childSig: String,
+    val seriesJson: JSONObject?,
+  )
+
+  private data class CandidateEntry(
+    val file: File,
+    val path: String,
+    val dirMtime: Long,
+    val childSig: String,
+  )
+
   fun defaultLibraryDir(): File {
     val root = Environment.getExternalStorageDirectory()
     return File(root, "Just Manga")
@@ -41,64 +59,311 @@ object MangaLibraryScanner {
     return if (dir.exists()) dir.isDirectory else dir.mkdirs()
   }
 
-  fun scanLibrary(context: Context, rootPath: String): JSONObject {
-    val t0 = System.nanoTime()
+  /**
+   * Computes a lightweight microsecond-level fingerprint for a series folder or single-file series.
+   * Captures directory mtime, child count, direct child (name:size:mtime), and subfolder (mtime:childCount).
+   */
+  fun computeDirSignature(target: File): Pair<Long, String> {
+    val mtime = target.lastModified()
+    if (!target.exists()) return Pair(0L, "missing")
+    if (target.isFile) {
+      val raw = "F|${target.name}|${target.length()}|$mtime"
+      return Pair(mtime, "1:${stableId(raw)}")
+    }
+    val children = (target.listFiles() ?: emptyArray())
+      .filter { !it.name.startsWith(".") }
+      .sortedBy { it.name }
+    val sb = StringBuilder(children.size * 48)
+    for (c in children) {
+      if (c.isFile) {
+        sb.append("f:").append(c.name).append(':').append(c.length()).append(':').append(c.lastModified()).append(';')
+      } else if (c.isDirectory) {
+        val subCount = c.list()?.size ?: 0
+        sb.append("d:").append(c.name).append(':').append(c.lastModified()).append(':').append(subCount).append(';')
+      }
+    }
+    return Pair(mtime, "${children.size}:${stableId(sb.toString())}")
+  }
+
+  /**
+   * Returns cached library snapshot immediately for cold-start bootstrap (zero filesystem walk).
+   */
+  fun loadCachedLibrary(rootPath: String): JSONObject? {
     val root = File(rootPath)
-    val coverCacheDir = File(context.cacheDir, "covers").apply { mkdirs() }
-    val seriesList = ArrayList<ScannedSeries>()
-
-    if (root.exists() && root.isDirectory) {
-      val children = (root.listFiles() ?: emptyArray())
-        .filter { !it.name.startsWith(".") }
-        .sortedWith(compareBy(NaturalOrder) { it.name })
-
-      for (child in children) {
-        if (child.isDirectory) {
-          val scanned = scanSeriesFolder(context, child, coverCacheDir)
-          if (scanned != null) seriesList.add(scanned)
-        } else if (child.isFile && NaturalOrder.isSupportedChapterFile(child.name)) {
-          val scanned = scanSingleFileSeries(context, child, coverCacheDir)
-          if (scanned != null) seriesList.add(scanned)
-        }
+    if (!root.exists() || !root.isDirectory) return null
+    val rawIndex = NativeStateStore.loadLibraryIndexJson(root.absolutePath) ?: return null
+    return try {
+      val obj = JSONObject(rawIndex)
+      val entries = obj.optJSONArray("entries") ?: return null
+      val seriesArr = JSONArray()
+      for (i in 0 until entries.length()) {
+        val entry = entries.optJSONObject(i) ?: continue
+        val seriesObj = entry.optJSONObject("series") ?: continue
+        seriesArr.put(seriesObj)
       }
-    }
-
-    val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
-    val arr = JSONArray()
-    for (s in seriesList) {
-      val chArr = JSONArray()
-      for (c in s.chapters) {
-        chArr.put(JSONObject().apply {
-          put("id", c.id)
-          put("title", c.title)
-          put("path", c.path)
-          put("format", c.format)
-          put("sizeMb", c.sizeMb)
-        })
+      JSONObject().apply {
+        put("rootPath", root.absolutePath)
+        put("exists", true)
+        put("scanMs", 0L)
+        put("fromCache", true)
+        put("series", seriesArr)
       }
-      arr.put(JSONObject().apply {
-        put("id", s.id)
-        put("title", s.title)
-        put("path", s.path)
-        put("coverUri", s.coverUri)
-        put("author", s.author)
-        put("summary", s.summary)
-        put("genres", s.genres)
-        put("isManga", s.isManga)
-        put("chapterCount", s.chapters.size)
-        put("chapters", chArr)
-      })
-    }
-
-    return JSONObject().apply {
-      put("rootPath", root.absolutePath)
-      put("exists", root.exists() && root.isDirectory)
-      put("scanMs", elapsedMs)
-      put("series", arr)
+    } catch (_: Exception) {
+      null
     }
   }
 
-  private fun scanSeriesFolder(context: Context, dir: File, coverCacheDir: File): ScannedSeries? {
+  fun scanLibrary(context: Context, rootPath: String): JSONObject {
+    val result = scanLibraryIncremental(context, rootPath, forceFull = true)
+    return JSONObject().apply {
+      put("rootPath", result.optString("rootPath", File(rootPath).absolutePath))
+      put("exists", result.optBoolean("exists", false))
+      put("scanMs", result.optLong("scanMs", 0L))
+      put("fromCache", false)
+      put("series", result.optJSONArray("series") ?: JSONArray())
+    }
+  }
+
+  fun scanLibraryIncremental(context: Context, rootPath: String, forceFull: Boolean): JSONObject {
+    val coverCacheDir = File(context.cacheDir, "covers").apply { mkdirs() }
+    return scanLibraryIncrementalInternal(
+      rootPath = rootPath,
+      coverCacheDir = coverCacheDir,
+      forceFull = forceFull,
+      coverExtractor = { chapterPath, cacheDir -> resolveOrExtractCover(chapterPath, cacheDir) },
+      metadataExtractor = null,
+    )
+  }
+
+  /**
+   * Core incremental + 4-thread parallel library scanner.
+   * Injectable extractors allow pure JVM unit tests without Android Bitmap/Xml runtime.
+   */
+  internal fun scanLibraryIncrementalInternal(
+    rootPath: String,
+    coverCacheDir: File,
+    forceFull: Boolean,
+    coverExtractor: (chapterPath: String, coverCacheDir: File) -> String,
+    metadataExtractor: ((file: File, isSeriesDir: Boolean) -> LocalComicMeta?)? = null,
+  ): JSONObject {
+    val t0 = System.nanoTime()
+    val root = File(rootPath)
+    val rootAbs = root.absolutePath
+    coverCacheDir.mkdirs()
+
+    val cachedMap = LinkedHashMap<String, CachedIndexEntry>()
+    val rawIndex = NativeStateStore.loadLibraryIndexJson(rootAbs)
+    var hasValidCache = false
+    if (rawIndex != null) {
+      try {
+        val obj = JSONObject(rawIndex)
+        val entries = obj.optJSONArray("entries")
+        if (entries != null) {
+          hasValidCache = true
+          for (i in 0 until entries.length()) {
+            val e = entries.optJSONObject(i) ?: continue
+            val p = e.optString("path", "")
+            if (p.isEmpty()) continue
+            cachedMap[p] = CachedIndexEntry(
+              path = p,
+              dirMtime = e.optLong("dirMtime", -1L),
+              childSig = e.optString("childSig", ""),
+              seriesJson = e.optJSONObject("series"),
+            )
+          }
+        }
+      } catch (_: Exception) {
+        cachedMap.clear()
+        hasValidCache = false
+      }
+    }
+
+    val exists = root.exists() && root.isDirectory
+    if (!exists) {
+      val hadCached = cachedMap.isNotEmpty()
+      if (hadCached) {
+        val emptyIndex = JSONObject().apply {
+          put("rootPath", rootAbs)
+          put("entries", JSONArray())
+        }
+        NativeStateStore.saveLibraryIndexAsync(rootAbs, emptyIndex.toString())
+      }
+      val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+      return JSONObject().apply {
+        put("changed", forceFull || hadCached)
+        put("rootPath", rootAbs)
+        put("exists", false)
+        put("scanMs", elapsedMs)
+        put("series", JSONArray())
+      }
+    }
+
+    val children = (root.listFiles() ?: emptyArray())
+      .filter { !it.name.startsWith(".") }
+      .filter { it.isDirectory || (it.isFile && NaturalOrder.isSupportedChapterFile(it.name)) }
+      .sortedWith(compareBy(NaturalOrder) { it.name })
+
+    val candidates = ArrayList<CandidateEntry>(children.size)
+    val currentPathSet = HashSet<String>(children.size)
+    for (child in children) {
+      val (mtime, sig) = computeDirSignature(child)
+      val abs = child.absolutePath
+      currentPathSet.add(abs)
+      candidates.add(CandidateEntry(child, abs, mtime, sig))
+    }
+
+    val resolvedByPath = HashMap<String, JSONObject?>(candidates.size)
+    val misses = ArrayList<CandidateEntry>()
+
+    for (cand in candidates) {
+      val cached = cachedMap[cand.path]
+      val hit = !forceFull &&
+        hasValidCache &&
+        cached != null &&
+        cached.dirMtime == cand.dirMtime &&
+        cached.childSig == cand.childSig &&
+        isCachedCoverValid(cached.seriesJson)
+
+      if (hit) {
+        resolvedByPath[cand.path] = cached!!.seriesJson
+      } else {
+        misses.add(cand)
+      }
+    }
+
+    val removedAny = cachedMap.keys.any { it !in currentPathSet }
+    val orderChanged = hasValidCache && cachedMap.keys.toList() != candidates.map { it.path }
+
+    if (!forceFull && hasValidCache && misses.isEmpty() && !removedAny && !orderChanged) {
+      val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+      return JSONObject().apply {
+        put("changed", false)
+        put("rootPath", rootAbs)
+        put("exists", true)
+        put("scanMs", elapsedMs)
+        put("series", JSONArray())
+      }
+    }
+
+    // Scan only missed/changed directories using up to 4 concurrent worker threads
+    if (misses.size == 1) {
+      val cand = misses[0]
+      val scanned = scanCandidate(cand.file, coverCacheDir, coverExtractor, metadataExtractor)
+      resolvedByPath[cand.path] = scanned?.let { seriesToJson(it) }
+    } else if (misses.size > 1) {
+      val threadCount = minOf(MAX_SCAN_THREADS, misses.size)
+      val pool = Executors.newFixedThreadPool(threadCount) { r ->
+        Thread(r, "JustManga-Scan").apply { isDaemon = true }
+      }
+      try {
+        val futures = misses.map { cand ->
+          cand.path to pool.submit(Callable {
+            val scanned = scanCandidate(cand.file, coverCacheDir, coverExtractor, metadataExtractor)
+            scanned?.let { seriesToJson(it) }
+          })
+        }
+        for ((path, fut) in futures) {
+          resolvedByPath[path] = try {
+            fut.get()
+          } catch (_: Exception) {
+            null
+          }
+        }
+      } finally {
+        pool.shutdown()
+      }
+    }
+
+    val seriesArr = JSONArray()
+    val indexEntriesArr = JSONArray()
+    for (cand in candidates) {
+      val sJson = resolvedByPath[cand.path]
+      if (sJson != null) {
+        seriesArr.put(sJson)
+      }
+      indexEntriesArr.put(JSONObject().apply {
+        put("path", cand.path)
+        put("dirMtime", cand.dirMtime)
+        put("childSig", cand.childSig)
+        if (sJson != null) {
+          put("series", sJson)
+        }
+      })
+    }
+
+    val newIndexObj = JSONObject().apply {
+      put("rootPath", rootAbs)
+      put("entries", indexEntriesArr)
+    }
+    NativeStateStore.saveLibraryIndexAsync(rootAbs, newIndexObj.toString())
+
+    val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+    return JSONObject().apply {
+      put("changed", true)
+      put("rootPath", rootAbs)
+      put("exists", true)
+      put("scanMs", elapsedMs)
+      put("series", seriesArr)
+    }
+  }
+
+  private fun isCachedCoverValid(seriesJson: JSONObject?): Boolean {
+    if (seriesJson == null) return true
+    val coverUri = seriesJson.optString("coverUri", "")
+    if (coverUri.isEmpty()) return true
+    if (coverUri.startsWith("file://")) {
+      val f = File(coverUri.removePrefix("file://"))
+      return f.exists() && f.length() > 0L
+    }
+    return true
+  }
+
+  private fun scanCandidate(
+    child: File,
+    coverCacheDir: File,
+    coverExtractor: (String, File) -> String,
+    metadataExtractor: ((File, Boolean) -> LocalComicMeta?)?,
+  ): ScannedSeries? {
+    return if (child.isDirectory) {
+      scanSeriesFolder(child, coverCacheDir, coverExtractor, metadataExtractor)
+    } else if (child.isFile && NaturalOrder.isSupportedChapterFile(child.name)) {
+      scanSingleFileSeries(child, coverCacheDir, coverExtractor, metadataExtractor)
+    } else {
+      null
+    }
+  }
+
+  private fun seriesToJson(s: ScannedSeries): JSONObject {
+    val chArr = JSONArray()
+    for (c in s.chapters) {
+      chArr.put(JSONObject().apply {
+        put("id", c.id)
+        put("title", c.title)
+        put("path", c.path)
+        put("format", c.format)
+        put("sizeMb", c.sizeMb)
+      })
+    }
+    return JSONObject().apply {
+      put("id", s.id)
+      put("title", s.title)
+      put("path", s.path)
+      put("coverUri", s.coverUri)
+      put("author", s.author)
+      put("summary", s.summary)
+      put("genres", s.genres)
+      put("isManga", s.isManga)
+      put("chapterCount", s.chapters.size)
+      put("chapters", chArr)
+    }
+  }
+
+  private fun scanSeriesFolder(
+    dir: File,
+    coverCacheDir: File,
+    coverExtractor: (String, File) -> String,
+    metadataExtractor: ((File, Boolean) -> LocalComicMeta?)?,
+  ): ScannedSeries? {
     val entries = (dir.listFiles() ?: emptyArray()).filter { !it.name.startsWith(".") }
     val chapterFiles = entries
       .filter { it.isFile && NaturalOrder.isSupportedChapterFile(it.name) }
@@ -151,14 +416,22 @@ object MangaLibraryScanner {
     chapters.sortWith(compareBy(NaturalOrder) { it.title })
 
     // Local metadata priority: ComicInfo.xml in series folder -> first CBZ/EPUB internal metadata -> folder name
-    var meta = ComicInfoParser.parseFile(File(dir, "ComicInfo.xml"))
+    var meta: LocalComicMeta? = if (metadataExtractor != null) {
+      metadataExtractor(dir, true)
+    } else {
+      ComicInfoParser.parseFile(File(dir, "ComicInfo.xml"))
+    }
     if (meta == null) {
       val firstFile = chapterFiles.firstOrNull()
       if (firstFile != null) {
-        meta = when (NaturalOrder.extOf(firstFile.name)) {
-          "cbz", "zip" -> ComicInfoParser.parseFromZip(firstFile)
-          "epub" -> ComicInfoParser.parseFromEpub(firstFile)
-          else -> null
+        meta = if (metadataExtractor != null) {
+          metadataExtractor(firstFile, false)
+        } else {
+          when (NaturalOrder.extOf(firstFile.name)) {
+            "cbz", "zip" -> ComicInfoParser.parseFromZip(firstFile)
+            "epub" -> ComicInfoParser.parseFromEpub(firstFile)
+            else -> null
+          }
         }
       }
     }
@@ -168,7 +441,7 @@ object MangaLibraryScanner {
     val coverUri = if (explicitCover != null) {
       "file://${explicitCover.absolutePath}"
     } else {
-      resolveOrExtractCover(context, chapters.first().path, coverCacheDir)
+      coverExtractor(chapters.first().path, coverCacheDir)
     }
 
     return ScannedSeries(
@@ -184,12 +457,21 @@ object MangaLibraryScanner {
     )
   }
 
-  private fun scanSingleFileSeries(context: Context, file: File, coverCacheDir: File): ScannedSeries {
+  private fun scanSingleFileSeries(
+    file: File,
+    coverCacheDir: File,
+    coverExtractor: (String, File) -> String,
+    metadataExtractor: ((File, Boolean) -> LocalComicMeta?)?,
+  ): ScannedSeries {
     val ext = NaturalOrder.extOf(file.name)
-    val meta = when (ext) {
-      "cbz", "zip" -> ComicInfoParser.parseFromZip(file)
-      "epub" -> ComicInfoParser.parseFromEpub(file)
-      else -> null
+    val meta = if (metadataExtractor != null) {
+      metadataExtractor(file, false)
+    } else {
+      when (ext) {
+        "cbz", "zip" -> ComicInfoParser.parseFromZip(file)
+        "epub" -> ComicInfoParser.parseFromEpub(file)
+        else -> null
+      }
     }
     val stem = NaturalOrder.stripExtension(file.name)
     val ch = ScannedChapter(
@@ -203,7 +485,7 @@ object MangaLibraryScanner {
       id = stableId(file.absolutePath),
       title = meta?.title?.ifBlank { stem } ?: stem,
       path = file.absolutePath,
-      coverUri = resolveOrExtractCover(context, file.absolutePath, coverCacheDir),
+      coverUri = coverExtractor(file.absolutePath, coverCacheDir),
       author = meta?.author.orEmpty(),
       summary = meta?.summary.orEmpty(),
       genres = meta?.genres.orEmpty(),
@@ -217,7 +499,7 @@ object MangaLibraryScanner {
     return files.any { it.isFile && NaturalOrder.isImageName(it.name) }
   }
 
-  private fun resolveOrExtractCover(context: Context, chapterPath: String, coverCacheDir: File): String {
+  private fun resolveOrExtractCover(chapterPath: String, coverCacheDir: File): String {
     val f = File(chapterPath)
     val key = stableId("${f.absolutePath}:${f.lastModified()}")
     val cached = File(coverCacheDir, "$key.jpg")
@@ -236,7 +518,8 @@ object MangaLibraryScanner {
         NaturalOrder.extOf(f.name) in setOf("cbz", "zip", "epub") -> {
           ZipFile(f).use { zf ->
             val firstEntry = if (NaturalOrder.extOf(f.name) == "epub") {
-              val ordered = EpubOrderResolver.resolveImageEntries(f)
+              // Fix B10: reuse already-opened ZipFile instead of opening EPUB twice
+              val ordered = EpubOrderResolver.resolveImageEntries(zf)
               ordered.firstOrNull()?.let { zf.getEntry(it) }
             } else {
               null
@@ -259,7 +542,7 @@ object MangaLibraryScanner {
           PdfPageSource(f).use { it.decodePage(0, 420, 630) }
         }
         NaturalOrder.extOf(f.name) in setOf("cbr", "rar", "cb7", "7z", "cbt", "tar") -> {
-          val tmp = File(coverCacheDir, "$key.raw")
+          val tmp = File(coverCacheDir, "$key.${System.nanoTime()}.raw")
           val ok = LibArchivePageSource.extractFirstImage(f, tmp)
           val decoded = if (ok) BitmapDecodeUtil.decodeFile(tmp, 420, 630) else null
           tmp.delete()
@@ -268,10 +551,15 @@ object MangaLibraryScanner {
         else -> null
       }
       if (bmp != null) {
-        FileOutputStream(cached).use { out ->
+        val tmpOut = File(coverCacheDir, "$key.${System.nanoTime()}.tmp")
+        FileOutputStream(tmpOut).use { out ->
           bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
         }
         bmp.recycle()
+        if (!tmpOut.renameTo(cached)) {
+          tmpOut.copyTo(cached, overwrite = true)
+          tmpOut.delete()
+        }
         "file://${cached.absolutePath}"
       } else {
         ""

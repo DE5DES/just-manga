@@ -40,12 +40,15 @@ const RELEASE_SIGNING_BLOCK = `
     }`
 
 const PROGUARD_KEEP = `
-# Keep Just Manga native bridge, reader ViewManager, and libarchive JNI classes for R8
+# Keep Just Manga native bridge, reader ViewManager, state store, and libarchive JNI classes for R8
 -keep class com.de5des.justmanga.MangaEngineModule { *; }
 -keep class com.de5des.justmanga.MangaEnginePackage { *; }
 -keep class com.de5des.justmanga.MangaReaderView { *; }
 -keep class com.de5des.justmanga.MangaReaderViewManager { *; }
 -keep class com.de5des.justmanga.MangaReaderKeyBus { *; }
+-keep class com.de5des.justmanga.NativeStateStore { *; }
+-keep class com.de5des.justmanga.MangaPagePipeline { *; }
+-keep class com.de5des.justmanga.MangaLibraryScanner { *; }
 -keep class me.zhanghai.android.libarchive.** { *; }
 `
 
@@ -54,6 +57,8 @@ const EXTRA_DEPENDENCIES = `
     implementation("me.zhanghai.android.libarchive:library:1.1.4")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.viewpager2:viewpager2:1.1.0")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 `
 
 const REQUIRED_PERMISSIONS = [
@@ -88,21 +93,37 @@ function withJustMangaAndroid(config) {
         const cur = fs.readFileSync(proguardPath, 'utf8')
         if (!cur.includes('me.zhanghai.android.libarchive')) {
           fs.writeFileSync(proguardPath, `${cur.trimEnd()}\n${PROGUARD_KEEP}`, 'utf8')
+        } else if (!cur.includes('NativeStateStore')) {
+          const extraKeep = `\n-keep class com.de5des.justmanga.NativeStateStore { *; }\n-keep class com.de5des.justmanga.MangaPagePipeline { *; }\n-keep class com.de5des.justmanga.MangaLibraryScanner { *; }\n`
+          fs.writeFileSync(proguardPath, `${cur.trimEnd()}${extraKeep}`, 'utf8')
         }
       }
       return modConfig
     },
   ])
 
-  // 2. Register MangaEnginePackage in MainApplication.kt
+  // 2. Register MangaEnginePackage & onTrimMemory memory governance in MainApplication.kt
   config = withMainApplication(config, (modConfig) => {
-    const src = modConfig.modResults.contents
+    let src = modConfig.modResults.contents
     if (!src.includes('MangaEnginePackage()')) {
-      modConfig.modResults.contents = src.replace(
+      src = src.replace(
         /PackageList\(this\)\.packages\.apply\s*\{/,
         'PackageList(this).packages.apply {\n              add(MangaEnginePackage())'
       )
     }
+    if (!src.includes('MangaPagePipeline.onTrimMemory')) {
+      src = src.replace(
+        /\n\}\s*$/,
+        `
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    MangaPagePipeline.onTrimMemory(level)
+  }
+}
+`
+      )
+    }
+    modConfig.modResults.contents = src
     return modConfig
   })
 
@@ -163,11 +184,13 @@ function withJustMangaAndroid(config) {
     return modConfig
   })
 
-  // 5. Optimize Gradle properties: arm64-v8a only + R8 minify & resource shrinking
+  // 5. Optimize Gradle properties: arm64-v8a only + R8 minify & resource shrinking + trim unused GIF/inspector
   config = withGradleProperties(config, (modConfig) => {
     setProperty(modConfig.modResults, 'reactNativeArchitectures', 'arm64-v8a')
     setProperty(modConfig.modResults, 'android.enableMinifyInReleaseBuilds', 'true')
     setProperty(modConfig.modResults, 'android.enableShrinkResourcesInReleaseBuilds', 'true')
+    setProperty(modConfig.modResults, 'expo.gif.enabled', 'false')
+    setProperty(modConfig.modResults, 'EX_DEV_CLIENT_NETWORK_INSPECTOR', 'false')
     return modConfig
   })
 

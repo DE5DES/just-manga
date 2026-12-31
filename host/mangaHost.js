@@ -273,6 +273,53 @@ export function registerMangaHost(services) {
       return await nativeEngine.scanLibrary(rootPath || '')
     },
 
+    async bootstrap(rootPath) {
+      if (Platform.OS !== 'android' || !nativeEngine?.bootstrap) {
+        const fallbackDir = rootPath || '/storage/emulated/0/Just Manga'
+        return JSON.stringify({
+          ping: {
+            nativeOk: false,
+            platform: Platform.OS,
+            apiLevel: 0,
+            abi: 'web',
+            model: 'Browser Preview',
+            hasAllFilesAccess: false,
+            maxHeapMb: 0,
+            defaultLibraryDir: '/storage/emulated/0/Just Manga',
+          },
+          stateRaw: '',
+          library: {
+            exists: false,
+            rootPath: fallbackDir,
+            scanMs: 0,
+            fromCache: false,
+            series: [],
+          },
+        })
+      }
+      return await nativeEngine.bootstrap(rootPath || '')
+    },
+
+    async scanLibraryIncremental(rootPath, forceFull) {
+      if (Platform.OS !== 'android' || !nativeEngine?.scanLibraryIncremental) {
+        return JSON.stringify({
+          changed: false,
+          rootPath: rootPath || '/storage/emulated/0/Just Manga',
+          exists: false,
+          scanMs: 0,
+          series: [],
+        })
+      }
+      return await nativeEngine.scanLibraryIncremental(rootPath || '', Boolean(forceFull))
+    },
+
+    async flushState() {
+      if (Platform.OS === 'android' && nativeEngine?.flushState) {
+        return await nativeEngine.flushState()
+      }
+      return JSON.stringify({ flushed: false })
+    },
+
     async setVolumeKeysEnabled(enabled) {
       if (Platform.OS !== 'android' || !nativeEngine?.setVolumeKeysEnabled) {
         return JSON.stringify({ enabled: Boolean(enabled) })

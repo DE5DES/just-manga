@@ -57,9 +57,49 @@ class MangaReaderViewManager : SimpleViewManager<MangaReaderView>() {
     view.queueHasPrevChapter(hasPrev)
   }
 
+  @ReactProp(name = "hudVisible", defaultBoolean = false)
+  fun setHudVisible(view: MangaReaderView, visible: Boolean) {
+    view.queueHudVisible(visible)
+  }
+
+  @ReactProp(name = "seriesId")
+  fun setSeriesId(view: MangaReaderView, id: String?) {
+    view.queueSeriesId(id.orEmpty())
+  }
+
+  @ReactProp(name = "seriesTitle")
+  fun setSeriesTitle(view: MangaReaderView, title: String?) {
+    view.queueSeriesTitle(title.orEmpty())
+  }
+
+  @ReactProp(name = "chapterId")
+  fun setChapterId(view: MangaReaderView, id: String?) {
+    view.queueChapterId(id.orEmpty())
+  }
+
+  @ReactProp(name = "chapterTitle")
+  fun setChapterTitle(view: MangaReaderView, title: String?) {
+    view.queueChapterTitle(title.orEmpty())
+  }
+
+  @ReactProp(name = "chapterIndex", defaultInt = 0)
+  fun setChapterIndex(view: MangaReaderView, index: Int) {
+    view.queueChapterIndex(index)
+  }
+
+  @ReactProp(name = "nextChapterPath")
+  fun setNextChapterPath(view: MangaReaderView, path: String?) {
+    view.queueNextChapterPath(path.orEmpty())
+  }
+
   override fun onAfterUpdateTransaction(view: MangaReaderView) {
     super.onAfterUpdateTransaction(view)
     view.commitProps()
+  }
+
+  override fun onDropViewInstance(view: MangaReaderView) {
+    view.dispose()
+    super.onDropViewInstance(view)
   }
 
   override fun getExportedCustomDirectEventTypeConstants(): MutableMap<String, Any> {

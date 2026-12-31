@@ -14,11 +14,13 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.OverScroller
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -27,14 +29,18 @@ import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.ReactContext
 import com.facebook.react.uimanager.UIManagerHelper
 import com.facebook.react.uimanager.events.Event
-import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 class MangaReaderView(context: Context) : FrameLayout(context) {
-  private val mainHandler = Handler(Looper.getMainLooper())
-  private val openExecutor = Executors.newSingleThreadExecutor { r ->
-    Thread(r, "JustManga-Open")
+  companion object {
+    private val PAYLOAD_RESIZE = Any()
   }
 
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private val openGeneration = AtomicInteger(0)
+  private var disposed = false
+
+  // Chapter & UI props
   private var chapterPath: String = ""
   private var readingMode: String = "webtoon"
   private var initialPage: Int = 0
@@ -42,7 +48,25 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
   private var hasNextChapter: Boolean = false
   private var nextChapterTitle: String = ""
   private var hasPrevChapter: Boolean = false
+  private var hudVisible: Boolean = false
+  private var seriesId: String = ""
+  private var seriesTitle: String = ""
+  private var chapterId: String = ""
+  private var chapterTitle: String = ""
+  private var chapterIndex: Int = 0
+  private var nextChapterPath: String = ""
+
   private var lastBoundaryEmitMs: Long = 0L
+  private var lastFooterClickMs: Long = 0L
+  private var reachedEndChapterId: String = ""
+  private var hasUnsyncedNativeProgress: Boolean = false
+  private var prefetchedNextChapterPath: String = ""
+  private var lastWebtoonProbePage: Int = -1000
+
+  // Cached decode dimensions (recomputed only in init / onSizeChanged)
+  private var cachedScreenW: Int = 1080
+  private var cachedDecodeW: Int = 1440
+  private var cachedDecodeH: Int = 2560
 
   // Boundary overscroll tracking for paged RTL/LTR seamless next/prev chapter switch
   private var pagedDownX: Float = 0f
@@ -51,29 +75,61 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
   private var pagedMultiTouch: Boolean = false
 
   @Volatile
-  private var source: MangaPageSource? = null
+  private var sourceRef: RefCountedSource? = null
   private var currentPage: Int = 0
   private var lastReportedPage: Int = -1
-  private var openGeneration: Int = 0
 
   private var webtoonList: RecyclerView? = null
+  private var webtoonAdapter: WebtoonAdapter? = null
   private var pagedView: ViewPager2? = null
 
-  // Webtoon container-level zoom (double-tap & pinch)
+  // Webtoon container-level zoom & gesture state machine
+  private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
   private var webtoonScale = 1f
   private var webtoonTx = 0f
-  private var webtoonTy = 0f
+  private var webtoonDownX = 0f
+  private var webtoonDownY = 0f
   private var webtoonLastX = 0f
   private var webtoonLastY = 0f
+  private var webtoonPinchActive = false
+  private var webtoonHorizontalPanning = false
+  private var webtoonCancelledChild = false
   private var webtoonZoomAnim: ValueAnimator? = null
+  private val webtoonFlingScroller = OverScroller(context)
+  private var webtoonFlingActive = false
+  private val webtoonFlingRunnable = object : Runnable {
+    override fun run() {
+      val list = webtoonList
+      if (list == null || !webtoonFlingScroller.computeScrollOffset()) {
+        webtoonFlingActive = false
+        return
+      }
+      val maxX = width * (webtoonScale - 1f) * 0.5f
+      webtoonTx = webtoonFlingScroller.currX.toFloat().coerceIn(-maxX, maxX)
+      list.translationX = webtoonTx
+      if (!webtoonFlingScroller.isFinished) {
+        postOnAnimation(this)
+      } else {
+        webtoonFlingActive = false
+      }
+    }
+  }
 
   private val webtoonScaleDetector = ScaleGestureDetector(
     context,
     object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+      override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+        webtoonZoomAnim?.cancel()
+        cancelWebtoonFling()
+        webtoonPinchActive = true
+        return true
+      }
+
       override fun onScale(detector: ScaleGestureDetector): Boolean {
         webtoonZoomAnim?.cancel()
+        cancelWebtoonFling()
         val next = (webtoonScale * detector.scaleFactor).coerceIn(1f, 3.0f)
-        applyWebtoonZoom(next, detector.focusX, detector.focusY)
+        applyWebtoonZoom(next, detector.focusX)
         return true
       }
     }
@@ -83,6 +139,7 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
     context,
     object : GestureDetector.SimpleOnGestureListener() {
       override fun onDoubleTap(e: MotionEvent): Boolean {
+        cancelWebtoonFling()
         if (webtoonScale > 1.2f) {
           animateWebtoonZoom(1f, 0f)
         } else {
@@ -96,45 +153,221 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
       }
 
       override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+        if (SystemClock.uptimeMillis() - lastFooterClickMs < 450L) return true
         dispatchCenterTap()
+        return true
+      }
+
+      override fun onFling(
+        e1: MotionEvent?,
+        e2: MotionEvent,
+        velocityX: Float,
+        velocityY: Float,
+      ): Boolean {
+        if (webtoonScale <= 1.02f || webtoonPinchActive || !webtoonHorizontalPanning) return false
+        val maxX = (width * (webtoonScale - 1f) * 0.5f).toInt()
+        if (maxX <= 0) return false
+        cancelWebtoonFling()
+        webtoonFlingScroller.fling(
+          webtoonTx.toInt(),
+          0,
+          velocityX.toInt(),
+          0,
+          -maxX,
+          maxX,
+          0,
+          0,
+        )
+        webtoonFlingActive = true
+        postOnAnimation(webtoonFlingRunnable)
         return true
       }
     }
   )
 
+  // Controlled Fabric layout sync (only triggered on addView/rebuildReaderUi/onSizeChanged)
+  private var layoutPostQueued = false
+  private val layoutRunnable = Runnable {
+    layoutPostQueued = false
+    forceMeasureChildren()
+  }
+
   init {
     setBackgroundColor(Color.BLACK)
+    recomputeDecodeMetrics(0, 0)
+  }
+
+  private fun recomputeDecodeMetrics(w: Int, h: Int) {
+    val dm = resources.displayMetrics
+    val screenW = (if (w > 0) w else dm.widthPixels).coerceAtLeast(720)
+    val screenH = (if (h > 0) h else dm.heightPixels).coerceAtLeast(1280)
+    cachedScreenW = screenW
+    // Decode at 1.4x screen width so pinch-zoom stays crisp while keeping RAM lean
+    cachedDecodeW = (screenW * 1.4f).toInt().coerceIn(1080, 2200)
+    cachedDecodeH = (screenH * 1.6f).toInt().coerceIn(1600, 3800)
+  }
+
+  override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+    super.onSizeChanged(w, h, oldw, oldh)
+    if (w > 0 && h > 0) {
+      recomputeDecodeMetrics(w, h)
+      if (w != oldw || h != oldh) {
+        scheduleControlledMeasure()
+      }
+    }
   }
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
+    if (disposed) return
     MangaReaderKeyBus.attach(this)
+    if (sourceRef == null && chapterPath.isNotBlank()) {
+      openActiveChapter()
+    } else if (childCount > 0) {
+      scheduleControlledMeasure()
+    }
   }
 
   override fun onDetachedFromWindow() {
+    syncProgressToNative(forceFlush = true)
+    cancelAllAnimationsAndCallbacks()
     MangaReaderKeyBus.detach(this)
+    openGeneration.incrementAndGet()
+    releaseLocalSourceRef()
     super.onDetachedFromWindow()
+  }
+
+  fun dispose() {
+    if (disposed) return
+    disposed = true
+    syncProgressToNative(forceFlush = true)
+    cancelAllAnimationsAndCallbacks()
+    MangaReaderKeyBus.detach(this)
+    openGeneration.incrementAndGet()
+    releaseLocalSourceRef()
+    removeAllViews()
+    webtoonList = null
+    webtoonAdapter = null
+    pagedView = null
+    if (!MangaReaderKeyBus.hasActiveReader()) {
+      MangaPagePipeline.closeChapter()
+    }
+  }
+
+  private fun releaseLocalSourceRef() {
+    val prev = sourceRef
+    sourceRef = null
+    prev?.release()
+  }
+
+  private fun cancelAllAnimationsAndCallbacks() {
+    webtoonZoomAnim?.cancel()
+    webtoonZoomAnim = null
+    cancelWebtoonFling()
+    mainHandler.removeCallbacksAndMessages(null)
+    removeCallbacks(layoutRunnable)
+    layoutPostQueued = false
+
+    val pager = pagedView
+    val rv = pager?.getChildAt(0) as? RecyclerView
+    if (rv != null) {
+      for (i in 0 until rv.childCount) {
+        val child = rv.getChildAt(i)
+        if (child is ZoomablePageView) {
+          child.cancelAnimations()
+        }
+      }
+    }
+  }
+
+  private fun cancelWebtoonFling() {
+    if (webtoonFlingActive || !webtoonFlingScroller.isFinished) {
+      webtoonFlingScroller.forceFinished(true)
+      webtoonFlingActive = false
+      removeCallbacks(webtoonFlingRunnable)
+    }
+  }
+
+  private fun cancelWebtoonChildTouch(ev: MotionEvent) {
+    if (webtoonCancelledChild) return
+    webtoonCancelledChild = true
+    val list = webtoonList ?: return
+    val cancelEvent = MotionEvent.obtain(ev).apply {
+      action = MotionEvent.ACTION_CANCEL
+    }
+    try {
+      list.dispatchTouchEvent(cancelEvent)
+    } finally {
+      cancelEvent.recycle()
+    }
   }
 
   override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
     if (readingMode == "webtoon" && webtoonList != null) {
       webtoonScaleDetector.onTouchEvent(ev)
       webtoonGestureDetector.onTouchEvent(ev)
-      if (webtoonScale > 1.02f && !webtoonScaleDetector.isInProgress) {
-        when (ev.actionMasked) {
-          MotionEvent.ACTION_DOWN -> {
+
+      when (ev.actionMasked) {
+        MotionEvent.ACTION_DOWN -> {
+          cancelWebtoonFling()
+          webtoonPinchActive = false
+          webtoonHorizontalPanning = false
+          webtoonCancelledChild = false
+          webtoonDownX = ev.x
+          webtoonDownY = ev.y
+          webtoonLastX = ev.x
+          webtoonLastY = ev.y
+        }
+        MotionEvent.ACTION_POINTER_DOWN -> {
+          cancelWebtoonFling()
+          webtoonPinchActive = true
+          cancelWebtoonChildTouch(ev)
+          return true
+        }
+        MotionEvent.ACTION_MOVE -> {
+          if (webtoonPinchActive || webtoonScaleDetector.isInProgress || ev.pointerCount >= 2) {
+            webtoonPinchActive = true
+            cancelWebtoonChildTouch(ev)
+            return true
+          }
+          if (webtoonScale > 1.02f && ev.pointerCount == 1) {
+            val dx = ev.x - webtoonLastX
             webtoonLastX = ev.x
             webtoonLastY = ev.y
-          }
-          MotionEvent.ACTION_MOVE -> {
-            if (ev.pointerCount == 1) {
-              val dx = ev.x - webtoonLastX
-              webtoonLastX = ev.x
-              webtoonLastY = ev.y
-              val maxX = width * (webtoonScale - 1f) * 0.5f
-              webtoonTx = (webtoonTx + dx).coerceIn(-maxX, maxX)
-              webtoonList?.translationX = webtoonTx
+
+            val totalDx = kotlin.math.abs(ev.x - webtoonDownX)
+            val totalDy = kotlin.math.abs(ev.y - webtoonDownY)
+            if (!webtoonHorizontalPanning && totalDx > touchSlop && totalDx > totalDy * 1.25f) {
+              webtoonHorizontalPanning = true
+              cancelWebtoonChildTouch(ev)
             }
+
+            val maxX = width * (webtoonScale - 1f) * 0.5f
+            webtoonTx = (webtoonTx + dx).coerceIn(-maxX, maxX)
+            webtoonList?.translationX = webtoonTx
+
+            if (webtoonHorizontalPanning) {
+              return true
+            }
+          }
+        }
+        MotionEvent.ACTION_POINTER_UP -> {
+          if (ev.pointerCount == 2) {
+            val remainIndex = if (ev.actionIndex == 0) 1 else 0
+            webtoonLastX = ev.getX(remainIndex)
+            webtoonLastY = ev.getY(remainIndex)
+          }
+          if (webtoonPinchActive) {
+            return true
+          }
+        }
+        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+          val intercepted = webtoonPinchActive || webtoonHorizontalPanning || webtoonCancelledChild
+          webtoonPinchActive = false
+          webtoonHorizontalPanning = false
+          webtoonCancelledChild = false
+          if (intercepted) {
+            return true
           }
         }
       }
@@ -150,14 +383,14 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
           pagedMultiTouch = true
         }
         MotionEvent.ACTION_UP -> {
-          val src = source
-          if (!pagedMultiTouch && src != null && src.pageCount > 0 && currentPage == pagedDownPage && !isCurrentPagedViewZoomed()) {
+          val ref = sourceRef
+          if (!pagedMultiTouch && ref != null && ref.pageCount > 0 && currentPage == pagedDownPage && !isCurrentPagedViewZoomed()) {
             val dx = ev.x - pagedDownX
             val dy = ev.y - pagedDownY
             val threshold = (width * 0.17f).coerceAtLeast(120f)
             if (kotlin.math.abs(dx) >= threshold && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.35f) {
               val wantsNext = if (readingMode == "rtl") dx > 0f else dx < 0f
-              if (wantsNext && currentPage >= src.pageCount - 1) {
+              if (wantsNext && currentPage >= ref.pageCount - 1) {
                 emitBoundaryStep(+1)
               } else if (!wantsNext && currentPage <= 0) {
                 emitBoundaryStep(-1)
@@ -177,7 +410,7 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
     return holder?.pageView?.isZoomed() == true
   }
 
-  private fun applyWebtoonZoom(nextScale: Float, focusX: Float, focusY: Float) {
+  private fun applyWebtoonZoom(nextScale: Float, focusX: Float) {
     val list = webtoonList ?: return
     val delta = nextScale / webtoonScale
     webtoonScale = nextScale
@@ -186,17 +419,17 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
       return
     }
     val cx = width * 0.5f
-    webtoonTx = (webtoonTx - (focusX - cx) * (delta - 1f))
-      .coerceIn(-width * (webtoonScale - 1f) * 0.5f, width * (webtoonScale - 1f) * 0.5f)
+    val maxX = width * (webtoonScale - 1f) * 0.5f
+    webtoonTx = (webtoonTx - (focusX - cx) * (delta - 1f)).coerceIn(-maxX, maxX)
     list.scaleX = webtoonScale
     list.scaleY = webtoonScale
     list.translationX = webtoonTx
-    webtoonTy = 0f
   }
 
   private fun animateWebtoonZoom(targetScale: Float, targetTx: Float) {
     val list = webtoonList ?: return
     webtoonZoomAnim?.cancel()
+    cancelWebtoonFling()
     val startScale = webtoonScale
     val startTx = webtoonTx
     webtoonZoomAnim = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -216,9 +449,13 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
 
   private fun resetWebtoonZoom() {
     webtoonZoomAnim?.cancel()
+    webtoonZoomAnim = null
+    cancelWebtoonFling()
     webtoonScale = 1f
     webtoonTx = 0f
-    webtoonTy = 0f
+    webtoonPinchActive = false
+    webtoonHorizontalPanning = false
+    webtoonCancelledChild = false
     webtoonList?.apply {
       scaleX = 1f
       scaleY = 1f
@@ -227,6 +464,7 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
     }
   }
 
+  // Queued React props
   private var pendingChapterPath: String? = null
   private var pendingReadingMode: String? = null
   private var pendingInitialPage: Int? = null
@@ -235,6 +473,13 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
   private var pendingHasNext: Boolean? = null
   private var pendingNextTitle: String? = null
   private var pendingHasPrev: Boolean? = null
+  private var pendingHudVisible: Boolean? = null
+  private var pendingSeriesId: String? = null
+  private var pendingSeriesTitle: String? = null
+  private var pendingChapterId: String? = null
+  private var pendingChapterTitle: String? = null
+  private var pendingChapterIndex: Int? = null
+  private var pendingNextChapterPath: String? = null
 
   fun queueChapterPath(path: String) {
     pendingChapterPath = path
@@ -245,7 +490,8 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
   }
 
   fun queueInitialPage(page: Int) {
-    pendingInitialPage = page.coerceAtLeast(0)
+    // Allow -1 to mean "open at last page" (e.g. stepping back to previous chapter)
+    pendingInitialPage = if (page < 0) -1 else page
   }
 
   fun queueJumpRequest(page: Int, nonce: Int) {
@@ -267,7 +513,46 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
     pendingHasPrev = v
   }
 
+  fun queueHudVisible(v: Boolean) {
+    pendingHudVisible = v
+  }
+
+  fun queueSeriesId(id: String) {
+    pendingSeriesId = id
+  }
+
+  fun queueSeriesTitle(title: String) {
+    pendingSeriesTitle = title
+  }
+
+  fun queueChapterId(id: String) {
+    pendingChapterId = id
+  }
+
+  fun queueChapterTitle(title: String) {
+    pendingChapterTitle = title
+  }
+
+  fun queueChapterIndex(index: Int) {
+    pendingChapterIndex = index
+  }
+
+  fun queueNextChapterPath(path: String) {
+    pendingNextChapterPath = path
+  }
+
   fun commitProps() {
+    if (disposed) return
+
+    val nextPath = pendingChapterPath
+    pendingChapterPath = null
+    val pathChanged = nextPath != null && nextPath != chapterPath
+
+    // If switching chapters, record old chapter progress BEFORE overwriting metadata props
+    if (pathChanged && sourceRef != null) {
+      syncProgressToNative(forceFlush = false)
+    }
+
     var footerChanged = false
     pendingHasNext?.let {
       if (it != hasNextChapter) footerChanged = true
@@ -287,6 +572,39 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
       initialPage = it
       pendingInitialPage = null
     }
+    pendingSeriesId?.let {
+      seriesId = it
+      pendingSeriesId = null
+    }
+    pendingSeriesTitle?.let {
+      seriesTitle = it
+      pendingSeriesTitle = null
+    }
+    pendingChapterId?.let {
+      chapterId = it
+      pendingChapterId = null
+    }
+    pendingChapterTitle?.let {
+      chapterTitle = it
+      pendingChapterTitle = null
+    }
+    pendingChapterIndex?.let {
+      chapterIndex = it
+      pendingChapterIndex = null
+    }
+    pendingNextChapterPath?.let {
+      if (it != nextChapterPath) {
+        nextChapterPath = it
+        prefetchedNextChapterPath = ""
+      }
+      pendingNextChapterPath = null
+    }
+
+    val prevHudVisible = hudVisible
+    pendingHudVisible?.let {
+      hudVisible = it
+      pendingHudVisible = null
+    }
 
     val nextMode = pendingReadingMode
     pendingReadingMode = null
@@ -298,9 +616,6 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
     val modeChanged = normalizedMode != readingMode
     readingMode = normalizedMode
 
-    val nextPath = pendingChapterPath
-    pendingChapterPath = null
-    val pathChanged = nextPath != null && nextPath != chapterPath
     if (nextPath != null) {
       chapterPath = nextPath
     }
@@ -308,26 +623,43 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
     if (pathChanged) {
       pendingJumpPage = null
       pendingJumpNonce = 0
+      reachedEndChapterId = ""
+      hasUnsyncedNativeProgress = false
+      prefetchedNextChapterPath = ""
+      lastWebtoonProbePage = -1000
       if (chapterPath.isBlank()) {
-        source = null
+        openGeneration.incrementAndGet()
+        releaseLocalSourceRef()
         removeAllViews()
         webtoonList = null
+        webtoonAdapter = null
         pagedView = null
+        if (MangaReaderKeyBus.isActive(this)) {
+          MangaPagePipeline.closeChapter()
+        }
       } else {
         openActiveChapter()
       }
       return
     }
 
-    if (modeChanged) {
-      val src = source
-      if (src != null) {
-        rebuildReaderUi(src, currentPage)
-      }
+    val ref = sourceRef
+    if (modeChanged && ref != null) {
+      rebuildReaderUi(ref, currentPage)
     } else if (footerChanged && readingMode == "webtoon") {
-      val src = source
-      if (src != null) {
-        webtoonList?.adapter?.notifyItemChanged(src.pageCount)
+      val adapter = webtoonAdapter
+      if (adapter != null) {
+        adapter.notifyItemChanged(adapter.tileModel.slotCount())
+        scheduleControlledMeasure()
+      }
+    }
+
+    // When HUD transitions from hidden -> visible, sync any native-only progress to Blood immediately
+    if (!prevHudVisible && hudVisible && ref != null && ref.pageCount > 0) {
+      if (hasUnsyncedNativeProgress || currentPage != lastReportedPage) {
+        val hit = MangaPagePipeline.getCached(ref.sourceId, currentPage) != null
+        emitPageChange(currentPage, ref.pageCount, hit, 0L, force = true)
+        hasUnsyncedNativeProgress = false
       }
     }
 
@@ -337,13 +669,13 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
       pendingJumpPage = null
       pendingJumpNonce = 0
       lastJumpNonce = jn
-      jumpToPage(jp, smooth = false)
+      jumpToPage(jp, smooth = false, fromExternalJump = true)
     }
   }
 
   fun stepPage(delta: Int) {
-    val src = source ?: return
-    if (src.pageCount <= 0) return
+    val ref = sourceRef ?: return
+    if (ref.pageCount <= 0) return
     if (readingMode == "webtoon") {
       val list = webtoonList ?: return
       if (delta > 0 && !list.canScrollVertically(1)) {
@@ -357,7 +689,7 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
       val scrollStep = (height * 0.82f).toInt().coerceAtLeast(240)
       list.smoothScrollBy(0, if (delta > 0) scrollStep else -scrollStep)
     } else {
-      if (delta > 0 && currentPage >= src.pageCount - 1) {
+      if (delta > 0 && currentPage >= ref.pageCount - 1) {
         emitBoundaryStep(+1)
         return
       }
@@ -365,91 +697,156 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
         emitBoundaryStep(-1)
         return
       }
-      val target = (currentPage + delta).coerceIn(0, src.pageCount - 1)
+      val target = (currentPage + delta).coerceIn(0, ref.pageCount - 1)
       if (target != currentPage) {
-        jumpToPage(target, smooth = true)
+        jumpToPage(target, smooth = true, fromExternalJump = false)
       }
     }
   }
 
-  fun jumpToPage(logicalPage: Int, smooth: Boolean = false) {
-    val src = source ?: return
-    if (src.pageCount <= 0) return
-    val clamped = logicalPage.coerceIn(0, src.pageCount - 1)
+  fun jumpToPage(logicalPage: Int, smooth: Boolean = false, fromExternalJump: Boolean = false) {
+    val ref = sourceRef ?: return
+    if (ref.pageCount <= 0) return
+    val clamped = logicalPage.coerceIn(0, ref.pageCount - 1)
     currentPage = clamped
-    val (reqW, reqH) = decodeTargetSize()
-    MangaPagePipeline.prefetchAround(src, clamped, reqW, reqH)
+    MangaPagePipeline.prefetchAround(ref, clamped, cachedDecodeW, cachedDecodeH)
 
     if (readingMode == "webtoon") {
+      val adapter = webtoonAdapter
+      val adapterPos = adapter?.tileModel?.firstAdapterPosForPage(clamped) ?: clamped
       val lm = webtoonList?.layoutManager as? LinearLayoutManager
-      lm?.scrollToPositionWithOffset(clamped, 0)
+      lm?.scrollToPositionWithOffset(adapterPos, 0)
+      if (adapter != null) {
+        maybeTriggerWebtoonProbe(ref, adapter, clamped, force = true)
+        prefetchNearbyTiles(ref, adapter.tileModel, adapterPos)
+      }
     } else {
-      val adapterPos = logicalToAdapterPos(clamped, src.pageCount)
+      val adapterPos = logicalToAdapterPos(clamped, ref.pageCount)
       pagedView?.setCurrentItem(adapterPos, smooth)
     }
-    emitPageChange(clamped, src.pageCount, cacheHit = MangaPagePipeline.getCached(src.sourceId, clamped) != null, decodeMs = 0L)
+    val hit = MangaPagePipeline.getCached(ref.sourceId, clamped) != null
+    onPageChangedInternal(
+      page = clamped,
+      total = ref.pageCount,
+      cacheHit = hit,
+      decodeMs = 0L,
+      forceEmit = fromExternalJump,
+    )
   }
 
   private fun openActiveChapter() {
     val path = chapterPath
-    val gen = ++openGeneration
+    val gen = openGeneration.incrementAndGet()
     val startPage = initialPage
-    openExecutor.execute {
+    val appCtx = context.applicationContext
+    MangaPagePipeline.openExecutor.execute {
       val t0 = System.nanoTime()
-      val opened = MangaPagePipeline.openChapter(context, path)
+      val opened = MangaPagePipeline.openChapter(appCtx, path)
       val openMs = (System.nanoTime() - t0) / 1_000_000L
-      if (gen != openGeneration) return@execute
+      if (gen != openGeneration.get() || disposed) {
+        opened?.release()
+        return@execute
+      }
       mainHandler.post {
-        if (gen != openGeneration) return@post
-        source = opened
+        if (gen != openGeneration.get() || disposed || !isAttachedToWindow) {
+          opened?.release()
+          return@post
+        }
+        val prev = sourceRef
+        sourceRef = opened
+        prev?.release()
+
         if (opened == null || opened.pageCount <= 0) {
           removeAllViews()
           webtoonList = null
+          webtoonAdapter = null
           pagedView = null
           emitChapterLoaded(0, 0, openMs)
           return@post
         }
-        val clampedStart = startPage.coerceIn(0, opened.pageCount - 1)
+
+        val clampedStart = if (startPage < 0) {
+          (opened.pageCount - 1).coerceAtLeast(0)
+        } else {
+          startPage.coerceIn(0, opened.pageCount - 1)
+        }
         currentPage = clampedStart
-        lastReportedPage = -1
+        lastReportedPage = clampedStart
+        hasUnsyncedNativeProgress = false
+
+        val markRead = opened.pageCount > 0 && clampedStart + 1 >= opened.pageCount
+        if (markRead && chapterId.isNotBlank()) {
+          reachedEndChapterId = chapterId
+        }
+        recordNativeProgressIfValid(clampedStart, opened.pageCount, markRead)
+        maybePrefetchNextChapter(clampedStart, opened.pageCount)
+
         rebuildReaderUi(opened, clampedStart)
         emitChapterLoaded(opened.pageCount, clampedStart, openMs)
       }
     }
   }
 
-  private fun rebuildReaderUi(src: MangaPageSource, startPage: Int) {
+  private fun rebuildReaderUi(ref: RefCountedSource, startPage: Int) {
+    cancelAllAnimationsAndCallbacks()
     removeAllViews()
     webtoonList = null
+    webtoonAdapter = null
     pagedView = null
     resetWebtoonZoom()
+    lastWebtoonProbePage = -1000
 
-    val (reqW, reqH) = decodeTargetSize()
-    MangaPagePipeline.prefetchAround(src, startPage, reqW, reqH)
+    MangaPagePipeline.prefetchAround(ref, startPage, cachedDecodeW, cachedDecodeH)
 
     if (readingMode == "webtoon") {
+      val adapter = WebtoonAdapter(ref)
+      // Pre-seed any already cached page sizes near startPage before initial scroll
+      val seedFrom = (startPage - 15).coerceAtLeast(0)
+      val seedTo = (startPage + 15).coerceAtMost(ref.pageCount - 1)
+      for (p in seedFrom..seedTo) {
+        val sz = MangaPagePipeline.getPageSize(ref.source, p)
+        if (sz != null && sz.first > 0 && sz.second > 0) {
+          adapter.tileModel.updatePageDimensions(p, sz.first, sz.second)
+        }
+      }
+
       val rv = RecyclerView(context).apply {
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         setBackgroundColor(Color.BLACK)
         itemAnimator = null
         setItemViewCacheSize(6)
         layoutManager = LinearLayoutManager(context, RecyclerView.VERTICAL, false)
-        adapter = WebtoonAdapter(src)
+        this.adapter = adapter
         addOnScrollListener(object : RecyclerView.OnScrollListener() {
           override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            if (disposed || sourceRef !== ref) return
             val lm = recyclerView.layoutManager as? LinearLayoutManager ?: return
             val first = lm.findFirstVisibleItemPosition()
             val last = lm.findLastVisibleItemPosition()
-            if (first >= 0 && src.pageCount > 0) {
-              val clampedFirst = first.coerceAtMost(src.pageCount - 1)
-              val clampedLast = last.coerceAtMost(src.pageCount - 1)
-              val focus = if (clampedLast >= clampedFirst) (clampedFirst + clampedLast) / 2 else clampedFirst
+            val totalSlots = adapter.tileModel.slotCount()
+            if (first >= 0 && totalSlots > 0 && ref.pageCount > 0) {
+              val clampedFirst = first.coerceAtMost(totalSlots - 1)
+              val clampedLast = last.coerceAtMost(totalSlots - 1)
+              val midPos = when {
+                last >= totalSlots || !recyclerView.canScrollVertically(1) -> totalSlots - 1
+                first == 0 && !recyclerView.canScrollVertically(-1) -> 0
+                clampedLast >= clampedFirst -> (clampedFirst + clampedLast) / 2
+                else -> clampedFirst
+              }
+              prefetchNearbyTiles(ref, adapter.tileModel, midPos)
+
+              val focus = adapter.tileModel.logicalPageAt(midPos).coerceIn(0, ref.pageCount - 1)
               if (focus != currentPage) {
                 currentPage = focus
-                val (w, h) = decodeTargetSize()
-                MangaPagePipeline.prefetchAround(src, focus, w, h)
-                val hit = MangaPagePipeline.getCached(src.sourceId, focus) != null
-                emitPageChange(focus, src.pageCount, hit, 0L)
+                MangaPagePipeline.prefetchAround(ref, focus, cachedDecodeW, cachedDecodeH)
+                maybeTriggerWebtoonProbe(ref, adapter, focus, force = false)
+                val slot = adapter.tileModel.slotAt(midPos)
+                val hit = if (slot.srcRect != null) {
+                  MangaPagePipeline.getCachedTile(ref.sourceId, slot.logicalPage, slot.tileIndex) != null
+                } else {
+                  MangaPagePipeline.getCached(ref.sourceId, focus) != null
+                }
+                onPageChangedInternal(focus, ref.pageCount, hit, 0L, forceEmit = false)
               }
             }
           }
@@ -457,7 +854,12 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
       }
       addView(rv)
       webtoonList = rv
-      (rv.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(startPage, 0)
+      webtoonAdapter = adapter
+
+      val startAdapterPos = adapter.tileModel.firstAdapterPosForPage(startPage)
+      (rv.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(startAdapterPos, 0)
+      maybeTriggerWebtoonProbe(ref, adapter, startPage, force = true)
+      prefetchNearbyTiles(ref, adapter.tileModel, startAdapterPos)
     } else {
       val isRtl = readingMode == "rtl"
       val pager = ViewPager2(context).apply {
@@ -466,36 +868,115 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
         orientation = ViewPager2.ORIENTATION_HORIZONTAL
         offscreenPageLimit = 2
         setPageTransformer(PaperDepthPageTransformer(isRtl))
-        adapter = PagedAdapter(src)
+        adapter = PagedAdapter(ref)
         registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
           override fun onPageSelected(position: Int) {
-            val logical = adapterToLogicalPos(position, src.pageCount)
+            if (disposed || sourceRef !== ref) return
+            val logical = adapterToLogicalPos(position, ref.pageCount)
+            val changed = logical != currentPage
             currentPage = logical
-            val (w, h) = decodeTargetSize()
-            MangaPagePipeline.prefetchAround(src, logical, w, h)
-            val hit = MangaPagePipeline.getCached(src.sourceId, logical) != null
-            emitPageChange(logical, src.pageCount, hit, 0L)
+            MangaPagePipeline.prefetchAround(ref, logical, cachedDecodeW, cachedDecodeH)
+            if (changed) {
+              val hit = MangaPagePipeline.getCached(ref.sourceId, logical) != null
+              onPageChangedInternal(logical, ref.pageCount, hit, 0L, forceEmit = false)
+            }
           }
         })
       }
       addView(pager)
       pagedView = pager
-      pager.setCurrentItem(logicalToAdapterPos(startPage, src.pageCount), false)
+      pager.setCurrentItem(logicalToAdapterPos(startPage, ref.pageCount), false)
     }
 
-    // Request layout so Fabric child view immediately measures to full frame
-    requestLayout()
-    post { forceMeasureChildren() }
+    // Single controlled measure pass so Fabric immediately lays out newly added native child
+    scheduleControlledMeasure()
   }
 
-  private var layoutPostQueued = false
-  private val layoutRunnable = Runnable {
-    layoutPostQueued = false
-    forceMeasureChildren()
+  private fun maybeTriggerWebtoonProbe(
+    ref: RefCountedSource,
+    adapter: WebtoonAdapter,
+    centerPage: Int,
+    force: Boolean,
+  ) {
+    if (!force && kotlin.math.abs(centerPage - lastWebtoonProbePage) < 6) return
+    lastWebtoonProbePage = centerPage
+    MangaPagePipeline.probeAspectsAround(ref, centerPage, 15) { pageIdx, rawW, rawH ->
+      mainHandler.post {
+        applyProbedDimension(ref, adapter, pageIdx, rawW, rawH)
+      }
+    }
+  }
+
+  private fun applyProbedDimension(
+    ref: RefCountedSource,
+    adapter: WebtoonAdapter,
+    pageIdx: Int,
+    rawW: Int,
+    rawH: Int,
+  ) {
+    if (disposed || sourceRef !== ref || webtoonAdapter !== adapter) return
+    val rv = webtoonList ?: return
+    if (rv.isComputingLayout) {
+      rv.post { applyProbedDimension(ref, adapter, pageIdx, rawW, rawH) }
+      return
+    }
+    if (pageIdx < 0 || pageIdx >= adapter.tileModel.pageCount) return
+    if (rawW <= 0 || rawH <= 0) return
+
+    val oldFirstPos = adapter.tileModel.firstAdapterPosForPage(pageIdx)
+    val oldTileCount = adapter.tileModel.slotAt(oldFirstPos).tileCount
+    val changed = adapter.tileModel.updatePageDimensions(pageIdx, rawW, rawH)
+    if (!changed) return
+
+    val newFirstPos = adapter.tileModel.firstAdapterPosForPage(pageIdx)
+    val newTileCount = adapter.tileModel.slotAt(newFirstPos).tileCount
+    val delta = newTileCount - oldTileCount
+
+    when {
+      delta == 0 -> {
+        adapter.notifyItemRangeChanged(newFirstPos, newTileCount, PAYLOAD_RESIZE)
+      }
+      delta > 0 -> {
+        adapter.notifyItemRangeChanged(newFirstPos, oldTileCount)
+        adapter.notifyItemRangeInserted(newFirstPos + oldTileCount, delta)
+        prefetchNearbyTiles(ref, adapter.tileModel, newFirstPos)
+      }
+      else -> {
+        adapter.notifyItemRangeRemoved(newFirstPos + newTileCount, -delta)
+        adapter.notifyItemRangeChanged(newFirstPos, newTileCount)
+      }
+    }
+    scheduleControlledMeasure()
+  }
+
+  private fun prefetchNearbyTiles(ref: RefCountedSource, tileModel: WebtoonTileModel, centerAdapterPos: Int) {
+    val totalSlots = tileModel.slotCount()
+    if (totalSlots <= 0) return
+    val offsets = intArrayOf(1, 2, 3, -1)
+    for (offset in offsets) {
+      val pos = centerAdapterPos + offset
+      if (pos !in 0 until totalSlots) continue
+      val slot = tileModel.slotAt(pos)
+      val rect = slot.srcRect ?: continue
+      if (MangaPagePipeline.getCachedTile(ref.sourceId, slot.logicalPage, slot.tileIndex) != null) continue
+      val prio = 500 + kotlin.math.abs(offset) * 10 + if (offset < 0) 3 else 0
+      MangaPagePipeline.loadTileAsync(ref, slot.logicalPage, rect, slot.tileIndex, cachedDecodeW, prio) {}
+    }
+  }
+
+  private fun scheduleControlledMeasure() {
+    if (!layoutPostQueued && isAttachedToWindow) {
+      layoutPostQueued = true
+      post(layoutRunnable)
+    }
   }
 
   private fun forceMeasureChildren() {
-    if (!isAttachedToWindow || isInLayout) return
+    if (!isAttachedToWindow || disposed) return
+    if (isInLayout || webtoonList?.isComputingLayout == true) {
+      scheduleControlledMeasure()
+      return
+    }
     val w = width
     val h = height
     if (w > 0 && h > 0) {
@@ -507,12 +988,66 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
     }
   }
 
-  override fun requestLayout() {
-    super.requestLayout()
-    if (!layoutPostQueued && isAttachedToWindow) {
-      layoutPostQueued = true
-      post(layoutRunnable)
+  private fun onPageChangedInternal(
+    page: Int,
+    total: Int,
+    cacheHit: Boolean,
+    decodeMs: Long,
+    forceEmit: Boolean,
+  ) {
+    val markRead = total > 0 && page + 1 >= total
+    if (markRead && chapterId.isNotBlank()) {
+      reachedEndChapterId = chapterId
     }
+    recordNativeProgressIfValid(page, total, markRead)
+    maybePrefetchNextChapter(page, total)
+
+    if (!hudVisible && !forceEmit) {
+      // Zero-bridge hot path while reading with HUD hidden
+      hasUnsyncedNativeProgress = true
+      return
+    }
+    emitPageChange(page, total, cacheHit, decodeMs, force = forceEmit)
+    hasUnsyncedNativeProgress = false
+  }
+
+  private fun recordNativeProgressIfValid(page: Int, total: Int, markRead: Boolean) {
+    if (seriesId.isNotBlank() && chapterId.isNotBlank() && total > 0) {
+      NativeStateStore.recordReaderProgress(
+        seriesId = seriesId,
+        seriesTitle = seriesTitle,
+        chapterId = chapterId,
+        chapterTitle = chapterTitle,
+        chapterIndex = chapterIndex,
+        page = page,
+        total = total,
+        markRead = markRead || (reachedEndChapterId == chapterId && chapterId.isNotBlank()),
+      )
+    }
+  }
+
+  private fun syncProgressToNative(forceFlush: Boolean) {
+    val ref = sourceRef
+    if (ref != null && ref.pageCount > 0) {
+      val markRead = (currentPage + 1 >= ref.pageCount) || (reachedEndChapterId == chapterId && chapterId.isNotBlank())
+      recordNativeProgressIfValid(currentPage, ref.pageCount, markRead)
+    }
+    if (forceFlush) {
+      NativeStateStore.flushNow()
+    }
+  }
+
+  private fun maybePrefetchNextChapter(page: Int, total: Int) {
+    if (!hasNextChapter || nextChapterPath.isBlank() || total <= 0) return
+    if (page < (total - 2).coerceAtLeast(0)) return
+    if (prefetchedNextChapterPath == nextChapterPath) return
+    prefetchedNextChapterPath = nextChapterPath
+    MangaPagePipeline.prefetchNextChapter(
+      context.applicationContext,
+      nextChapterPath,
+      cachedDecodeW,
+      cachedDecodeH,
+    )
   }
 
   private fun logicalToAdapterPos(logical: Int, total: Int): Int {
@@ -525,20 +1060,18 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
     else adapterPos.coerceIn(0, total - 1)
   }
 
-  private fun decodeTargetSize(): Pair<Int, Int> {
-    val dm = resources.displayMetrics
-    val screenW = (if (width > 0) width else dm.widthPixels).coerceAtLeast(720)
-    val screenH = (if (height > 0) height else dm.heightPixels).coerceAtLeast(1280)
-    // Decode at 1.4x screen width so pinch-zoom stays crisp while keeping RAM lean
-    val targetW = (screenW * 1.4f).toInt().coerceIn(1080, 2200)
-    val targetH = (screenH * 1.6f).toInt().coerceIn(1600, 3800)
-    return Pair(targetW, targetH)
-  }
-
   private inner class PagedHolder(val pageView: ZoomablePageView) : RecyclerView.ViewHolder(pageView)
 
-  private inner class PagedAdapter(private val src: MangaPageSource) : RecyclerView.Adapter<PagedHolder>() {
-    override fun getItemCount(): Int = src.pageCount
+  private inner class PagedAdapter(private val ref: RefCountedSource) : RecyclerView.Adapter<PagedHolder>() {
+    override fun getItemCount(): Int = ref.pageCount
+
+    private fun resetPageTransform(view: View) {
+      view.alpha = 1f
+      view.scaleX = 1f
+      view.scaleY = 1f
+      view.translationX = 0f
+      view.translationZ = 0f
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PagedHolder {
       val v = ZoomablePageView(parent.context).apply {
@@ -559,30 +1092,36 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
     }
 
     override fun onBindViewHolder(holder: PagedHolder, position: Int) {
-      val logical = adapterToLogicalPos(position, src.pageCount)
+      resetPageTransform(holder.pageView)
+      val logical = adapterToLogicalPos(position, ref.pageCount)
       holder.pageView.setLoadingPlaceholder(logical)
-      val cached = MangaPagePipeline.getCached(src.sourceId, logical)
+      val cached = MangaPagePipeline.getCached(ref.sourceId, logical)
       if (cached != null && !cached.isRecycled) {
         holder.pageView.setBitmap(logical, cached)
         return
       }
-      val (reqW, reqH) = decodeTargetSize()
-      MangaPagePipeline.loadPageAsync(src, logical, reqW, reqH) { decoded ->
+      MangaPagePipeline.loadPageAsync(ref, logical, cachedDecodeW, cachedDecodeH, priority = 0) { decoded ->
         if (decoded == null) return@loadPageAsync
         mainHandler.post {
-          if (holder.pageView.boundPageIndex == logical) {
+          if (disposed || sourceRef !== ref) return@post
+          if (!decoded.bitmap.isRecycled && holder.pageView.boundPageIndex == logical) {
             holder.pageView.setBitmap(logical, decoded.bitmap)
-            if (logical == currentPage) {
-              emitPageChange(logical, src.pageCount, decoded.cacheHit, decoded.decodeMs, force = true)
-            }
           }
         }
       }
+    }
+
+    override fun onViewRecycled(holder: PagedHolder) {
+      super.onViewRecycled(holder)
+      holder.pageView.cancelAnimations()
+      resetPageTransform(holder.pageView)
     }
   }
 
   private inner class WebtoonHolder(val img: ImageView) : RecyclerView.ViewHolder(img) {
     var boundPage: Int = -1
+    var boundTileIndex: Int = -1
+    var boundTileCount: Int = 1
   }
 
   private inner class WebtoonFooterHolder(
@@ -592,17 +1131,29 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
     val actionBtn: TextView,
   ) : RecyclerView.ViewHolder(root)
 
-  private inner class WebtoonAdapter(private val src: MangaPageSource) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+  private inner class WebtoonAdapter(private val ref: RefCountedSource) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
     private val TYPE_PAGE = 0
     private val TYPE_FOOTER = 1
 
-    override fun getItemCount(): Int = src.pageCount + 1
+    val tileModel = WebtoonTileModel(ref.pageCount)
 
-    override fun getItemViewType(position: Int): Int = if (position < src.pageCount) TYPE_PAGE else TYPE_FOOTER
+    private val dp = resources.displayMetrics.density
+    private val nextBtnBg = GradientDrawable().apply {
+      setColor(Color.parseColor("#E11D2E"))
+      cornerRadius = 4f * dp
+    }
+    private val endBtnBg = GradientDrawable().apply {
+      setColor(Color.parseColor("#18181D"))
+      setStroke((1 * dp).toInt().coerceAtLeast(1), Color.parseColor("#33FFFFFF"))
+      cornerRadius = 4f * dp
+    }
+
+    override fun getItemCount(): Int = tileModel.slotCount() + 1
+
+    override fun getItemViewType(position: Int): Int = if (position < tileModel.slotCount()) TYPE_PAGE else TYPE_FOOTER
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
       if (viewType == TYPE_FOOTER) {
-        val dp = resources.displayMetrics.density
         val root = LinearLayout(parent.context).apply {
           orientation = LinearLayout.VERTICAL
           gravity = Gravity.CENTER_HORIZONTAL
@@ -667,90 +1218,175 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
         setBackgroundColor(Color.BLACK)
         layoutParams = RecyclerView.LayoutParams(
           ViewGroup.LayoutParams.MATCH_PARENT,
-          (resources.displayMetrics.widthPixels / 0.707f).toInt(),
+          (cachedScreenW / 0.707f).toInt(),
         )
       }
       return WebtoonHolder(iv)
     }
 
+    override fun onBindViewHolder(
+      holder: RecyclerView.ViewHolder,
+      position: Int,
+      payloads: MutableList<Any>,
+    ) {
+      if (payloads.isNotEmpty() && holder is WebtoonHolder && position < tileModel.slotCount()) {
+        val slot = tileModel.slotAt(position)
+        val screenW = cachedScreenW
+        val estH = computeSlotHeight(slot, screenW)
+        updateHeightInPlace(holder.img, estH)
+        return
+      }
+      onBindViewHolder(holder, position)
+    }
+
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
       if (holder is WebtoonFooterHolder) {
-        val dp = resources.displayMetrics.density
         if (hasNextChapter) {
           holder.kickerView.text = "本卷已读完"
           holder.titleView.text = if (nextChapterTitle.isNotBlank()) nextChapterTitle else "下一卷"
           holder.titleView.visibility = View.VISIBLE
           holder.actionBtn.text = "继续阅读下一卷  →"
-          holder.actionBtn.background = GradientDrawable().apply {
-            setColor(Color.parseColor("#E11D2E"))
-            cornerRadius = 4f * dp
+          holder.actionBtn.background = nextBtnBg
+          holder.actionBtn.setOnClickListener {
+            lastFooterClickMs = SystemClock.uptimeMillis()
+            emitBoundaryStep(+1)
           }
-          holder.actionBtn.setOnClickListener { emitBoundaryStep(+1) }
         } else {
           holder.kickerView.text = "已是最后一卷"
           holder.titleView.visibility = View.GONE
           holder.actionBtn.text = "返回目录"
-          holder.actionBtn.background = GradientDrawable().apply {
-            setColor(Color.parseColor("#18181D"))
-            setStroke((1 * dp).toInt().coerceAtLeast(1), Color.parseColor("#33FFFFFF"))
-            cornerRadius = 4f * dp
+          holder.actionBtn.background = endBtnBg
+          holder.actionBtn.setOnClickListener {
+            lastFooterClickMs = SystemClock.uptimeMillis()
+            emitBoundaryStep(0)
           }
-          holder.actionBtn.setOnClickListener { emitBoundaryStep(0) }
         }
         return
       }
       if (holder !is WebtoonHolder) return
-      holder.boundPage = position
-      val screenW = (if (width > 0) width else resources.displayMetrics.widthPixels).coerceAtLeast(720)
-      val estAspect = MangaPagePipeline.getAspectRatio(src, position).coerceIn(0.15f, 4.0f)
-      val estH = (screenW / estAspect).toInt().coerceIn(200, 12000)
-      val lp = holder.img.layoutParams
-      if (lp != null && lp.height != estH) {
-        lp.height = estH
-        holder.img.layoutParams = lp
-      }
+      if (position < 0 || position >= tileModel.slotCount()) return
 
-      val cached = MangaPagePipeline.getCached(src.sourceId, position)
-      if (cached != null && !cached.isRecycled) {
-        applyWebtoonBitmap(holder, cached, screenW)
-        return
-      }
+      val slot = tileModel.slotAt(position)
+      val logicalPage = slot.logicalPage
+      val tileIndex = slot.tileIndex
+      val tileCount = slot.tileCount
 
-      holder.img.setImageDrawable(null)
-      val (reqW, reqH) = decodeTargetSize()
-      MangaPagePipeline.loadPageAsync(src, position, reqW, reqH) { decoded ->
-        if (decoded == null) return@loadPageAsync
-        mainHandler.post {
-          if (holder.boundPage == position) {
-            applyWebtoonBitmap(holder, decoded.bitmap, screenW)
-            if (position == currentPage) {
-              emitPageChange(position, src.pageCount, decoded.cacheHit, decoded.decodeMs, force = true)
+      holder.boundPage = logicalPage
+      holder.boundTileIndex = tileIndex
+      holder.boundTileCount = tileCount
+
+      val screenW = cachedScreenW
+      val estH = computeSlotHeight(slot, screenW)
+      updateHeightInPlace(holder.img, estH)
+
+      val srcRect = slot.srcRect
+      if (srcRect != null) {
+        val cachedTile = MangaPagePipeline.getCachedTile(ref.sourceId, logicalPage, tileIndex)
+        if (cachedTile != null && !cachedTile.isRecycled) {
+          applyWebtoonBitmap(holder, cachedTile, screenW)
+          return
+        }
+        holder.img.setImageDrawable(null)
+        MangaPagePipeline.loadTileAsync(ref, logicalPage, srcRect, tileIndex, cachedDecodeW, priority = 0) { decoded ->
+          if (decoded == null) return@loadTileAsync
+          mainHandler.post {
+            if (disposed || sourceRef !== ref) return@post
+            if (
+              !decoded.bitmap.isRecycled &&
+              holder.boundPage == logicalPage &&
+              holder.boundTileIndex == tileIndex &&
+              holder.boundTileCount == tileCount
+            ) {
+              applyWebtoonBitmap(holder, decoded.bitmap, screenW)
+            }
+          }
+        }
+      } else {
+        val cached = MangaPagePipeline.getCached(ref.sourceId, logicalPage)
+        if (cached != null && !cached.isRecycled) {
+          applyWebtoonBitmap(holder, cached, screenW)
+          return
+        }
+        holder.img.setImageDrawable(null)
+        MangaPagePipeline.loadPageAsync(ref, logicalPage, cachedDecodeW, cachedDecodeH, priority = 0) { decoded ->
+          if (decoded == null) return@loadPageAsync
+          mainHandler.post {
+            if (disposed || sourceRef !== ref) return@post
+            if (
+              !decoded.bitmap.isRecycled &&
+              holder.boundPage == logicalPage &&
+              holder.boundTileIndex == tileIndex &&
+              holder.boundTileCount == tileCount
+            ) {
+              applyWebtoonBitmap(holder, decoded.bitmap, screenW)
             }
           }
         }
       }
     }
 
+    override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
+      super.onViewRecycled(holder)
+      if (holder is WebtoonHolder) {
+        holder.boundPage = -1
+        holder.boundTileIndex = -1
+        holder.boundTileCount = 1
+        holder.img.setImageDrawable(null)
+      }
+    }
+
+    private fun computeSlotHeight(slot: WebtoonSlot, screenW: Int): Int {
+      val aspect = if (slot.srcRect != null) {
+        slot.aspectRatio
+      } else if (kotlin.math.abs(slot.aspectRatio - 0.707f) > 0.001f) {
+        slot.aspectRatio
+      } else {
+        MangaPagePipeline.getAspectRatio(ref.source, slot.logicalPage)
+      }.coerceIn(0.08f, 6.0f)
+      return (screenW / aspect).toInt().coerceIn(80, 12000)
+    }
+
+    /**
+     * IRON RULE: Always mutate lp.height in-place.
+     * NEVER construct a new RecyclerView.LayoutParams (would wipe out mViewHolder -> NPE crash).
+     */
+    private fun updateHeightInPlace(view: View, targetHeight: Int) {
+      val lp = view.layoutParams
+      if (lp != null && lp.height != targetHeight) {
+        lp.height = targetHeight
+        view.layoutParams = lp
+        scheduleControlledMeasure()
+      }
+    }
+
     private fun applyWebtoonBitmap(holder: WebtoonHolder, bmp: Bitmap, screenW: Int) {
       if (bmp.width > 0 && bmp.height > 0) {
-        val exactH = (screenW.toFloat() * bmp.height.toFloat() / bmp.width.toFloat()).toInt().coerceIn(120, 12000)
-        val lp = holder.img.layoutParams
-        if (lp != null && lp.height != exactH) {
-          lp.height = exactH
-          holder.img.layoutParams = lp
-        }
+        val exactH = (screenW.toFloat() * bmp.height.toFloat() / bmp.width.toFloat()).toInt().coerceIn(80, 12000)
+        updateHeightInPlace(holder.img, exactH)
       }
       holder.img.setImageBitmap(bmp)
     }
   }
 
   private fun dispatchCenterTap() {
+    val ref = sourceRef
+    val total = ref?.pageCount ?: 0
+    if (ref != null && total > 0) {
+      val markRead = (currentPage + 1 >= total) || (reachedEndChapterId == chapterId && chapterId.isNotBlank())
+      recordNativeProgressIfValid(currentPage, total, markRead)
+    }
+    lastReportedPage = currentPage
+    hasUnsyncedNativeProgress = false
+
     val reactContext = context as? ReactContext ?: return
     val surfaceId = UIManagerHelper.getSurfaceId(this)
     val dispatcher = UIManagerHelper.getEventDispatcherForReactTag(reactContext, id) ?: return
+    val autoRead = reachedEndChapterId
     dispatcher.dispatchEvent(SimpleMapEvent(surfaceId, id, "topCenterTap") {
       putInt("page", currentPage)
+      putInt("total", total)
       putString("mode", readingMode)
+      putString("autoReadChapterId", autoRead)
     })
   }
 
@@ -760,11 +1396,13 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
     val reactContext = context as? ReactContext ?: return
     val surfaceId = UIManagerHelper.getSurfaceId(this)
     val dispatcher = UIManagerHelper.getEventDispatcherForReactTag(reactContext, id) ?: return
+    val autoRead = reachedEndChapterId
     dispatcher.dispatchEvent(SimpleMapEvent(surfaceId, id, "topPageChange") {
       putInt("page", page)
       putInt("total", total)
       putBoolean("cacheHit", cacheHit)
       putDouble("decodeMs", decodeMs.toDouble())
+      putString("autoReadChapterId", autoRead)
     })
   }
 
@@ -783,6 +1421,23 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
     val now = SystemClock.uptimeMillis()
     if (now - lastBoundaryEmitMs < 550L) return
     lastBoundaryEmitMs = now
+
+    val ref = sourceRef
+    if (ref != null && ref.pageCount > 0) {
+      val markRead = (delta > 0 && currentPage + 1 >= ref.pageCount) ||
+        (currentPage + 1 >= ref.pageCount) ||
+        (reachedEndChapterId == chapterId && chapterId.isNotBlank())
+      if (markRead && chapterId.isNotBlank()) {
+        reachedEndChapterId = chapterId
+      }
+      recordNativeProgressIfValid(currentPage, ref.pageCount, markRead)
+      if (hasUnsyncedNativeProgress) {
+        val hit = MangaPagePipeline.getCached(ref.sourceId, currentPage) != null
+        emitPageChange(currentPage, ref.pageCount, hit, 0L, force = true)
+        hasUnsyncedNativeProgress = false
+      }
+    }
+
     val reactContext = context as? ReactContext ?: return
     val surfaceId = UIManagerHelper.getSurfaceId(this)
     val dispatcher = UIManagerHelper.getEventDispatcherForReactTag(reactContext, id) ?: return

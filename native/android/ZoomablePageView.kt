@@ -12,6 +12,7 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.animation.DecelerateInterpolator
+import android.widget.OverScroller
 
 class ZoomablePageView(context: Context) : View(context) {
   var onCenterTap: (() -> Unit)? = null
@@ -25,7 +26,6 @@ class ZoomablePageView(context: Context) : View(context) {
   fun isZoomed(): Boolean = userScale > 1.05f
 
   private val drawMatrix = Matrix()
-  private val matrixValues = FloatArray(9)
   private var baseScale = 1f
   private var userScale = 1f
   private var transX = 0f
@@ -38,6 +38,27 @@ class ZoomablePageView(context: Context) : View(context) {
   private var isDragging = false
   private var zoomAnim: ValueAnimator? = null
 
+  private val flingScroller = OverScroller(context)
+  private var isFlinging = false
+  private val flingRunnable = object : Runnable {
+    override fun run() {
+      if (!flingScroller.computeScrollOffset()) {
+        isFlinging = false
+        return
+      }
+      transX = flingScroller.currX.toFloat()
+      transY = flingScroller.currY.toFloat()
+      clampTranslation()
+      updateMatrix()
+      invalidate()
+      if (!flingScroller.isFinished) {
+        postOnAnimation(this)
+      } else {
+        isFlinging = false
+      }
+    }
+  }
+
   private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
   private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     color = Color.parseColor("#3A3A3A")
@@ -47,8 +68,13 @@ class ZoomablePageView(context: Context) : View(context) {
   private val scaleDetector = ScaleGestureDetector(
     context,
     object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+      override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+        cancelAnimations()
+        return true
+      }
+
       override fun onScale(detector: ScaleGestureDetector): Boolean {
-        zoomAnim?.cancel()
+        cancelAnimations()
         val factor = detector.scaleFactor
         val nextScale = (userScale * factor).coerceIn(minScale, maxScale)
         val delta = nextScale / userScale
@@ -70,7 +96,13 @@ class ZoomablePageView(context: Context) : View(context) {
   private val gestureDetector = GestureDetector(
     context,
     object : GestureDetector.SimpleOnGestureListener() {
+      override fun onDown(e: MotionEvent): Boolean {
+        cancelFling()
+        return true
+      }
+
       override fun onDoubleTap(e: MotionEvent): Boolean {
+        cancelFling()
         if (userScale > 1.25f) {
           animateZoomTo(1f, width * 0.5f, height * 0.5f, resetCenter = true)
         } else {
@@ -93,6 +125,60 @@ class ZoomablePageView(context: Context) : View(context) {
         }
         return true
       }
+
+      override fun onFling(
+        e1: MotionEvent?,
+        e2: MotionEvent,
+        velocityX: Float,
+        velocityY: Float,
+      ): Boolean {
+        if (userScale <= 1.03f || scaleDetector.isInProgress) return false
+        val bmp = bitmap ?: return false
+        if (bmp.isRecycled || width <= 0 || height <= 0) return false
+
+        val totalScale = baseScale * userScale
+        val contentW = bmp.width * totalScale
+        val contentH = bmp.height * totalScale
+
+        val minX: Int
+        val maxX: Int
+        if (contentW <= width) {
+          val cx = ((width - contentW) * 0.5f).toInt()
+          minX = cx
+          maxX = cx
+        } else {
+          minX = (width - contentW).toInt()
+          maxX = 0
+        }
+
+        val minY: Int
+        val maxY: Int
+        if (contentH <= height) {
+          val cy = ((height - contentH) * 0.5f).toInt()
+          minY = cy
+          maxY = cy
+        } else {
+          minY = (height - contentH).toInt()
+          maxY = 0
+        }
+
+        if (minX >= maxX && minY >= maxY) return false
+
+        cancelAnimations()
+        flingScroller.fling(
+          transX.toInt(),
+          transY.toInt(),
+          velocityX.toInt(),
+          velocityY.toInt(),
+          minX,
+          maxX,
+          minY,
+          maxY,
+        )
+        isFlinging = true
+        postOnAnimation(flingRunnable)
+        return true
+      }
     }
   )
 
@@ -112,14 +198,29 @@ class ZoomablePageView(context: Context) : View(context) {
   }
 
   fun resetZoom() {
-    zoomAnim?.cancel()
+    cancelAnimations()
     resetZoomInternal()
     invalidate()
   }
 
+  fun cancelAnimations() {
+    zoomAnim?.cancel()
+    zoomAnim = null
+    cancelFling()
+  }
+
+  private fun cancelFling() {
+    if (isFlinging || !flingScroller.isFinished) {
+      flingScroller.forceFinished(true)
+      isFlinging = false
+      removeCallbacks(flingRunnable)
+    }
+  }
+
   private fun animateZoomTo(targetScale: Float, focusX: Float, focusY: Float, resetCenter: Boolean) {
     val bmp = bitmap ?: return
-    zoomAnim?.cancel()
+    if (bmp.isRecycled) return
+    cancelAnimations()
     val startScale = userScale
     val startX = transX
     val startY = transY
@@ -158,10 +259,10 @@ class ZoomablePageView(context: Context) : View(context) {
   }
 
   private fun resetZoomInternal() {
-    zoomAnim?.cancel()
+    cancelAnimations()
     userScale = 1f
     val bmp = bitmap
-    if (bmp == null || width <= 0 || height <= 0) {
+    if (bmp == null || bmp.isRecycled || width <= 0 || height <= 0) {
       baseScale = 1f
       transX = 0f
       transY = 0f
@@ -180,6 +281,7 @@ class ZoomablePageView(context: Context) : View(context) {
 
   private fun clampTranslation() {
     val bmp = bitmap ?: return
+    if (bmp.isRecycled) return
     val totalScale = baseScale * userScale
     val contentW = bmp.width * totalScale
     val contentH = bmp.height * totalScale
@@ -209,6 +311,11 @@ class ZoomablePageView(context: Context) : View(context) {
     resetZoomInternal()
   }
 
+  override fun onDetachedFromWindow() {
+    cancelAnimations()
+    super.onDetachedFromWindow()
+  }
+
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)
     canvas.drawColor(Color.BLACK)
@@ -227,12 +334,17 @@ class ZoomablePageView(context: Context) : View(context) {
 
     when (event.actionMasked) {
       MotionEvent.ACTION_DOWN -> {
+        cancelFling()
         lastTouchX = event.x
         lastTouchY = event.y
         isDragging = true
         if (userScale > 1.03f) {
           parent?.requestDisallowInterceptTouchEvent(true)
         }
+      }
+      MotionEvent.ACTION_POINTER_DOWN -> {
+        cancelFling()
+        parent?.requestDisallowInterceptTouchEvent(true)
       }
       MotionEvent.ACTION_MOVE -> {
         if (!scaleDetector.isInProgress && isDragging && userScale > 1.03f && event.pointerCount == 1) {
@@ -251,8 +363,15 @@ class ZoomablePageView(context: Context) : View(context) {
           // Release horizontal swipe to ViewPager2 when already hitting left/right edge
           val hitHorizontalEdge = (transX == prevX) && kotlin.math.abs(dx) > kotlin.math.abs(dy)
           parent?.requestDisallowInterceptTouchEvent(!hitHorizontalEdge)
-        } else if (scaleDetector.isInProgress) {
+        } else if (scaleDetector.isInProgress || event.pointerCount >= 2) {
           parent?.requestDisallowInterceptTouchEvent(true)
+        }
+      }
+      MotionEvent.ACTION_POINTER_UP -> {
+        if (event.pointerCount == 2) {
+          val remainIndex = if (event.actionIndex == 0) 1 else 0
+          lastTouchX = event.getX(remainIndex)
+          lastTouchY = event.getY(remainIndex)
         }
       }
       MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {

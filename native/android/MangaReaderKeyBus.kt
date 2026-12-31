@@ -4,6 +4,8 @@ import android.view.KeyEvent
 import java.lang.ref.WeakReference
 
 object MangaReaderKeyBus {
+  private val lock = Any()
+
   @Volatile
   var volumePagingEnabled: Boolean = true
 
@@ -11,12 +13,28 @@ object MangaReaderKeyBus {
   private var activeReaderRef: WeakReference<MangaReaderView>? = null
 
   fun attach(view: MangaReaderView) {
-    activeReaderRef = WeakReference(view)
+    synchronized(lock) {
+      activeReaderRef = WeakReference(view)
+    }
   }
 
   fun detach(view: MangaReaderView) {
-    if (activeReaderRef?.get() === view) {
-      activeReaderRef = null
+    synchronized(lock) {
+      if (activeReaderRef?.get() === view) {
+        activeReaderRef = null
+      }
+    }
+  }
+
+  fun isActive(view: MangaReaderView): Boolean {
+    synchronized(lock) {
+      return activeReaderRef?.get() === view
+    }
+  }
+
+  fun hasActiveReader(): Boolean {
+    synchronized(lock) {
+      return activeReaderRef?.get() != null
     }
   }
 

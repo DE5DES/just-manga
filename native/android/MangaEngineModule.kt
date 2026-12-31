@@ -5,27 +5,50 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import com.facebook.react.bridge.LifecycleEventListener
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.util.concurrent.Executors
 
 class MangaEngineModule(private val appContext: ReactApplicationContext) :
-  ReactContextBaseJavaModule(appContext) {
+  ReactContextBaseJavaModule(appContext), LifecycleEventListener {
 
   private val ioExecutor = Executors.newSingleThreadExecutor { r ->
-    Thread(r, "JustManga-IO")
+    Thread(r, "JustManga-IO").apply { isDaemon = true }
   }
-  private val stateLock = Any()
 
-  private fun stateFile(): File = File(appContext.filesDir, "just_manga_state.json")
-  private fun legacyStoreFile(): File = File(appContext.filesDir, "blood-native.json")
+  init {
+    NativeStateStore.init(appContext)
+    appContext.addLifecycleEventListener(this)
+  }
 
   override fun getName(): String = "MangaEngine"
+
+  override fun onHostResume() {
+    // No-op
+  }
+
+  override fun onHostPause() {
+    NativeStateStore.flushNow()
+  }
+
+  override fun onHostDestroy() {
+    NativeStateStore.flushNow()
+  }
+
+  override fun invalidate() {
+    try {
+      appContext.removeLifecycleEventListener(this)
+    } catch (_: Exception) {
+    }
+    NativeStateStore.flushNow()
+    super.invalidate()
+  }
 
   private fun hasAllFilesAccess(): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -35,28 +58,74 @@ class MangaEngineModule(private val appContext: ReactApplicationContext) :
     }
   }
 
+  private fun buildPingPayload(): JSONObject {
+    val maxHeapMb = Runtime.getRuntime().maxMemory() / (1024L * 1024L)
+    val defaultDir = MangaLibraryScanner.defaultLibraryDir().absolutePath
+    val hasAccess = hasAllFilesAccess()
+    if (hasAccess) {
+      MangaLibraryScanner.ensureDirectory(defaultDir)
+    }
+    return JSONObject().apply {
+      put("nativeOk", true)
+      put("platform", "android")
+      put("apiLevel", Build.VERSION.SDK_INT)
+      put("abi", Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown")
+      put("model", Build.MODEL ?: "Android")
+      put("hasAllFilesAccess", hasAccess)
+      put("maxHeapMb", maxHeapMb)
+      put("defaultLibraryDir", defaultDir)
+    }
+  }
+
   @ReactMethod
   fun ping(promise: Promise) {
     try {
-      val maxHeapMb = Runtime.getRuntime().maxMemory() / (1024L * 1024L)
-      val defaultDir = MangaLibraryScanner.defaultLibraryDir().absolutePath
-      val hasAccess = hasAllFilesAccess()
-      if (hasAccess) {
-        MangaLibraryScanner.ensureDirectory(defaultDir)
-      }
-      val payload = JSONObject().apply {
-        put("nativeOk", true)
-        put("platform", "android")
-        put("apiLevel", Build.VERSION.SDK_INT)
-        put("abi", Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown")
-        put("model", Build.MODEL ?: "Android")
-        put("hasAllFilesAccess", hasAccess)
-        put("maxHeapMb", maxHeapMb)
-        put("defaultLibraryDir", defaultDir)
-      }
-      promise.resolve(payload.toString())
+      promise.resolve(buildPingPayload().toString())
     } catch (e: Exception) {
       promise.reject("PING_ERROR", e.message, e)
+    }
+  }
+
+  @ReactMethod
+  fun bootstrap(rootPath: String?, promise: Promise) {
+    ioExecutor.execute {
+      try {
+        val pingObj = buildPingPayload()
+        val stateRaw = NativeStateStore.loadFullStateJson()
+        val defaultDir = pingObj.optString("defaultLibraryDir", MangaLibraryScanner.defaultLibraryDir().absolutePath)
+        val hasAccess = pingObj.optBoolean("hasAllFilesAccess", false)
+
+        val savedLibDir = NativeStateStore.getLibraryDirHint().trim()
+        val trimmedReq = rootPath?.trim().orEmpty()
+        val target = when {
+          trimmedReq.isNotEmpty() && trimmedReq != defaultDir -> trimmedReq
+          savedLibDir.isNotEmpty() -> savedLibDir
+          trimmedReq.isNotEmpty() -> trimmedReq
+          else -> defaultDir
+        }
+        if (hasAccess && target == defaultDir) {
+          MangaLibraryScanner.ensureDirectory(target)
+        }
+
+        val cachedLib = if (hasAccess) MangaLibraryScanner.loadCachedLibrary(target) else null
+        val libraryObj = cachedLib ?: JSONObject().apply {
+          val dir = File(target)
+          put("rootPath", dir.absolutePath)
+          put("exists", hasAccess && dir.exists() && dir.isDirectory)
+          put("scanMs", 0L)
+          put("fromCache", false)
+          put("series", JSONArray())
+        }
+
+        val payload = JSONObject().apply {
+          put("ping", pingObj)
+          put("stateRaw", stateRaw)
+          put("library", libraryObj)
+        }
+        promise.resolve(payload.toString())
+      } catch (e: Exception) {
+        promise.reject("BOOTSTRAP_ERROR", e.message, e)
+      }
     }
   }
 
@@ -124,6 +193,26 @@ class MangaEngineModule(private val appContext: ReactApplicationContext) :
   }
 
   @ReactMethod
+  fun scanLibraryIncremental(rootPath: String?, forceFull: Boolean, promise: Promise) {
+    ioExecutor.execute {
+      try {
+        val target = if (rootPath.isNullOrBlank()) {
+          MangaLibraryScanner.defaultLibraryDir().absolutePath
+        } else {
+          rootPath.trim()
+        }
+        if (hasAllFilesAccess() && target == MangaLibraryScanner.defaultLibraryDir().absolutePath) {
+          MangaLibraryScanner.ensureDirectory(target)
+        }
+        val result = MangaLibraryScanner.scanLibraryIncremental(appContext, target, forceFull)
+        promise.resolve(result.toString())
+      } catch (e: Exception) {
+        promise.reject("SCAN_INCREMENTAL_ERROR", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
   fun setVolumeKeysEnabled(enabled: Boolean, promise: Promise) {
     MangaReaderKeyBus.volumePagingEnabled = enabled
     promise.resolve(JSONObject().put("enabled", enabled).toString())
@@ -133,29 +222,7 @@ class MangaEngineModule(private val appContext: ReactApplicationContext) :
   fun loadAppState(promise: Promise) {
     ioExecutor.execute {
       try {
-        val raw = synchronized(stateLock) {
-          val primary = stateFile()
-          if (primary.exists() && primary.length() > 0L) {
-            primary.readText(Charsets.UTF_8)
-          } else {
-            // Seamless one-time migration from legacy blood-native.json if present
-            val legacy = legacyStoreFile()
-            if (legacy.exists() && legacy.length() > 0L) {
-              try {
-                val obj = JSONObject(legacy.readText(Charsets.UTF_8))
-                val migrated = obj.optString("just_manga_v1", "")
-                if (migrated.isNotEmpty()) {
-                  writeStateAtomicLocked(migrated)
-                }
-                migrated
-              } catch (_: Exception) {
-                ""
-              }
-            } else {
-              ""
-            }
-          }
-        }
+        val raw = NativeStateStore.loadFullStateJson()
         promise.resolve(raw)
       } catch (e: Exception) {
         promise.reject("STATE_LOAD_ERROR", e.message, e)
@@ -171,32 +238,22 @@ class MangaEngineModule(private val appContext: ReactApplicationContext) :
       return
     }
     try {
-      synchronized(stateLock) {
-        writeStateAtomicLocked(payload)
-      }
+      NativeStateStore.saveFullStateAsync(payload)
       promise.resolve(JSONObject().put("saved", true).toString())
     } catch (e: Exception) {
       promise.reject("STATE_SAVE_ERROR", e.message, e)
     }
   }
 
-  private fun writeStateAtomicLocked(payload: String) {
-    val dst = stateFile()
-    dst.parentFile?.mkdirs()
-    val tmp = File(dst.parentFile, "${dst.name}.tmp")
-    val bytes = payload.toByteArray(Charsets.UTF_8)
-    FileOutputStream(tmp).use { fos ->
-      fos.write(bytes)
-      fos.flush()
+  @ReactMethod
+  fun flushState(promise: Promise) {
+    ioExecutor.execute {
       try {
-        fos.fd.sync()
-      } catch (_: Exception) {
-        // Ignore fsync unsupported on virtual filesystems
+        NativeStateStore.flushNow()
+        promise.resolve(JSONObject().put("flushed", true).toString())
+      } catch (e: Exception) {
+        promise.reject("STATE_FLUSH_ERROR", e.message, e)
       }
-    }
-    if (!tmp.renameTo(dst)) {
-      tmp.copyTo(dst, overwrite = true)
-      tmp.delete()
     }
   }
 
@@ -206,7 +263,16 @@ class MangaEngineModule(private val appContext: ReactApplicationContext) :
       try {
         MangaPagePipeline.clearMemoryCache()
         File(appContext.cacheDir, "covers").deleteRecursively()
-        File(appContext.cacheDir, "archive_work").deleteRecursively()
+        val archiveWork = File(appContext.cacheDir, "archive_work")
+        if (archiveWork.exists() && archiveWork.isDirectory) {
+          val children = archiveWork.listFiles() ?: emptyArray()
+          for (child in children) {
+            if (child.isDirectory && MangaPagePipeline.isActiveWorkDir(child)) {
+              continue
+            }
+            child.deleteRecursively()
+          }
+        }
         promise.resolve(JSONObject().put("cleared", true).toString())
       } catch (e: Exception) {
         promise.reject("CLEAR_CACHE_ERROR", e.message, e)

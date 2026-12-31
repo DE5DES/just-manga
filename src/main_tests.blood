@@ -1,24 +1,38 @@
 namespace app
 
-priv fn sample_scan_json() -> str {
-    "{\"rootPath\":\"/storage/emulated/0/Just Manga\",\"exists\":true,\"scanMs\":14,\"series\":[{\"id\":\"s1\",\"title\":\"亲吻姐姐\",\"path\":\"/storage/emulated/0/Just Manga/亲吻姐姐\",\"coverUri\":\"file:///cover1.jpg\",\"author\":\"ぢたま某\",\"summary\":\"简介测试\",\"genres\":\"愛情, 节操\",\"isManga\":true,\"chapterCount\":2,\"chapters\":[{\"id\":\"c1\",\"title\":\"1 第01卷\",\"path\":\"/storage/emulated/0/Just Manga/亲吻姐姐/1 第01卷.cbz\",\"format\":\"CBZ\",\"sizeMb\":38.0},{\"id\":\"c2\",\"title\":\"2 第02卷\",\"path\":\"/storage/emulated/0/Just Manga/亲吻姐姐/2 第02卷.cbz\",\"format\":\"CBZ\",\"sizeMb\":39.0}]},{\"id\":\"s2\",\"title\":\"我老婆是学生会长！\",\"path\":\"/storage/emulated/0/Just Manga/我老婆是学生会长！\",\"coverUri\":\"file:///cover2.jpg\",\"author\":\"中田ゆみ\",\"summary\":\"会长简介\",\"genres\":\"校园\",\"isManga\":true,\"chapterCount\":1,\"chapters\":[{\"id\":\"c3\",\"title\":\"1 第01卷\",\"path\":\"/storage/emulated/0/Just Manga/我老婆是学生会长！/1 第01卷.cbz\",\"format\":\"CBZ\",\"sizeMb\":58.0}]}]}"
+priv fn sample_ping_json() -> str {
+    "{\"nativeOk\":true,\"platform\":\"android\",\"apiLevel\":37,\"abi\":\"arm64-v8a\",\"model\":\"PKX110\",\"hasAllFilesAccess\":true,\"maxHeapMb\":512,\"defaultLibraryDir\":\"/storage/emulated/0/Just Manga\"}"
 }
 
-priv fn sample_scan_missing_meta_json() -> str {
-    "{\"rootPath\":\"/storage/emulated/0/Just Manga\",\"exists\":true,\"scanMs\":5,\"series\":[{\"id\":\"s9\",\"title\":\"生而為狗 我很幸福\",\"path\":\"/storage/emulated/0/Just Manga/生而為狗 我很幸福\",\"coverUri\":\"\",\"author\":\"\",\"summary\":\"\",\"genres\":\"\",\"isManga\":true,\"chapterCount\":1,\"chapters\":[{\"id\":\"c9\",\"title\":\"1 第1卷\",\"path\":\"/storage/emulated/0/Just Manga/生而為狗 我很幸福/1 第1卷.cbz\",\"format\":\"CBZ\",\"sizeMb\":90.0}]}]}"
+priv fn sample_series_array_json() -> str {
+    "[{\"id\":\"s1\",\"title\":\"亲吻姐姐\",\"path\":\"/storage/emulated/0/Just Manga/亲吻姐姐\",\"coverUri\":\"file:///cover1.jpg\",\"author\":\"ぢたま某\",\"summary\":\"简介测试\",\"genres\":\"愛情, 节操\",\"isManga\":true,\"chapterCount\":2,\"chapters\":[{\"id\":\"c1\",\"title\":\"1 第01卷\",\"path\":\"/storage/emulated/0/Just Manga/亲吻姐姐/1 第01卷.cbz\",\"format\":\"CBZ\",\"sizeMb\":38.0},{\"id\":\"c2\",\"title\":\"2 第02卷\",\"path\":\"/storage/emulated/0/Just Manga/亲吻姐姐/2 第02卷.cbz\",\"format\":\"CBZ\",\"sizeMb\":39.0}]},{\"id\":\"s2\",\"title\":\"我老婆是学生会长！\",\"path\":\"/storage/emulated/0/Just Manga/我老婆是学生会长！\",\"coverUri\":\"file:///cover2.jpg\",\"author\":\"中田ゆみ\",\"summary\":\"会长简介\",\"genres\":\"校园\",\"isManga\":true,\"chapterCount\":1,\"chapters\":[{\"id\":\"c3\",\"title\":\"1 第01卷\",\"path\":\"/storage/emulated/0/Just Manga/我老婆是学生会长！/1 第01卷.cbz\",\"format\":\"CBZ\",\"sizeMb\":58.0}]}]"
 }
 
-priv fn boot_with_scan(mut t: native.Test<State, Msg>, scan_json: str) {
-    // Call order on startup: 1) manga.loadState, 2) manga.ping, 3) manga.checkUpdate, 4) manga.scanLibrary
-    t.reply("manga", 200, "")
-    t.reply("manga", 200, "{\"nativeOk\":true,\"platform\":\"android\",\"apiLevel\":37,\"abi\":\"arm64-v8a\",\"model\":\"PKX110\",\"hasAllFilesAccess\":true,\"maxHeapMb\":512,\"defaultLibraryDir\":\"/storage/emulated/0/Just Manga\"}")
+priv fn sample_inc_scan_json() -> str {
+    "{\"changed\":true,\"rootPath\":\"/storage/emulated/0/Just Manga\",\"exists\":true,\"scanMs\":14,\"series\":${sample_series_array_json()}}"
+}
+
+priv fn sample_inc_scan_missing_meta_json() -> str {
+    "{\"changed\":true,\"rootPath\":\"/storage/emulated/0/Just Manga\",\"exists\":true,\"scanMs\":5,\"series\":[{\"id\":\"s9\",\"title\":\"生而為狗 我很幸福\",\"path\":\"/storage/emulated/0/Just Manga/生而為狗 我很幸福\",\"coverUri\":\"\",\"author\":\"\",\"summary\":\"\",\"genres\":\"\",\"isManga\":true,\"chapterCount\":1,\"chapters\":[{\"id\":\"c9\",\"title\":\"1 第1卷\",\"path\":\"/storage/emulated/0/Just Manga/生而為狗 我很幸福/1 第1卷.cbz\",\"format\":\"CBZ\",\"sizeMb\":90.0}]}]}"
+}
+
+priv fn sample_bootstrap_json(state_raw: str, from_cache: bool, series_json: str) -> str {
+    let state_escaped = escape_json_str(state_raw)
+    let fc = if from_cache { "true" } else { "false" }
+    let ex = if from_cache { "true" } else { "false" }
+    "{\"ping\":${sample_ping_json()},\"stateRaw\":${state_escaped},\"library\":{\"exists\":${ex},\"rootPath\":\"/storage/emulated/0/Just Manga\",\"scanMs\":0,\"fromCache\":${fc},\"series\":${series_json}}}"
+}
+
+priv fn boot_with_scan(mut t: native.Test<State, Msg>, inc_scan_json: str) {
+    // Call order on startup: 1) manga.bootstrap, 2) manga.scanLibraryIncremental, 3) manga.checkUpdate
+    t.reply("manga", 200, sample_bootstrap_json("", false, "[]"))
+    t.reply("manga", 200, inc_scan_json)
     t.reply("manga", 200, "{\"ok\":true,\"found\":false,\"hasUpdate\":false,\"versionCode\":0,\"versionName\":\"\",\"notes\":\"\",\"releaseUrl\":\"\",\"apkUrl\":\"\"}")
-    t.reply("manga", 200, scan_json)
 }
 
 test "library scans dedicated folder, shows Vagabond wordmark, searches and launches reader" {
     let t = native.Test.open<State, Msg>(State {}, draw, on)
-    boot_with_scan(mut t, sample_scan_json())
+    boot_with_scan(mut t, sample_inc_scan_json())
     assert t.app.state.series.len() == 2
     assert t.has("nav/library/library/topbar/brand/brand_wm")
     assert t.text("nav/library/library/topbar/brand/count") == "02"
@@ -30,16 +44,22 @@ test "library scans dedicated folder, shows Vagabond wordmark, searches and laun
 
     t.tap("nav/library/library/shelf_refresh/shelf_scroll/grid_row_0/card_s2")
     assert t.app.state.screen is .Detail
-    assert t.text("nav/detail/detail/detail_scroll/hero_band/hero/hero_meta/hero_title") == "我老婆是学生会长！"
+    assert t.has("nav/library/frozen_lib")
+    assert t.text("nav/detail/detail/detail_scroll/0/hero_band/hero/hero_meta/hero_title") == "我老婆是学生会长！"
 
-    t.tap("nav/detail/detail/detail_scroll/hero_band/cta_read")
+    t.tap("nav/detail/detail/detail_scroll/0/hero_band/cta_read")
     assert t.app.state.screen is .Reader
+    assert t.has("nav/library/frozen_lib")
+    assert t.has("nav/detail/frozen_detail")
     assert t.prop("nav/reader/reader_root/reader_canvas", "readingMode").contains("rtl")
+    assert t.prop("nav/reader/reader_root/reader_canvas", "hudVisible").contains("false")
+    assert t.prop("nav/reader/reader_root/reader_canvas", "seriesId").contains("s2")
+    assert t.prop("nav/reader/reader_root/reader_canvas", "chapterId").contains("c3")
 }
 
 test "RTL scrubber mirrors drag direction and reader seamlessly advances to next volume" {
     let t = native.Test.open<State, Msg>(State {}, draw, on)
-    boot_with_scan(mut t, sample_scan_json())
+    boot_with_scan(mut t, sample_inc_scan_json())
 
     // Pure scrub math: RTL mirrors direction (dragging left increases page; LTR dragging right increases page)
     assert clamp_scrub_page(24, -100.0, 200.0, 175, true) == 111
@@ -47,11 +67,13 @@ test "RTL scrubber mirrors drag direction and reader seamlessly advances to next
     assert clamp_scrub_page(24, 100.0, 200.0, 175, false) == 111
 
     t.tap("nav/library/library/shelf_refresh/shelf_scroll/grid_row_0/card_s1")
-    t.tap("nav/detail/detail/detail_scroll/hero_band/cta_read")
+    t.tap("nav/detail/detail/detail_scroll/0/hero_band/cta_read")
     assert t.prop("nav/reader/reader_root/reader_canvas", "hasNextChapter").contains("true")
     assert t.prop("nav/reader/reader_root/reader_canvas", "nextChapterTitle").contains("第02卷")
+    assert t.prop("nav/reader/reader_root/reader_canvas", "nextChapterPath").contains("2 第02卷.cbz")
 
-    t.view_event("nav/reader/reader_root/reader_canvas", "onCenterTap", "{\"page\":0,\"mode\":\"rtl\"}")
+    t.view_event("nav/reader/reader_root/reader_canvas", "onCenterTap", "{\"page\":0,\"total\":175,\"mode\":\"rtl\",\"autoReadChapterId\":\"\"}")
+    assert t.prop("nav/reader/reader_root/reader_canvas", "hudVisible").contains("true")
     t.view_event("nav/reader/reader_root/reader_canvas", "onPageChange", "{\"page\":24,\"total\":175,\"cacheHit\":true,\"decodeMs\":0}")
     assert t.text("nav/reader/reader_root/hud_top/hud_mid/hud_perf") == "25 / 175"
 
@@ -75,83 +97,219 @@ test "RTL scrubber mirrors drag direction and reader seamlessly advances to next
     assert t.has("nav/library/library/shelf_refresh/shelf_scroll/resume_card")
 }
 
-test "persisted state survives cold restart and blocks pre-load AppLeave overwrite" {
+test "seamless previous chapter boundary opens at initialPage -1 and aligns to last page" {
     let t = native.Test.open<State, Msg>(State {}, draw, on)
-    // Simulate AppLeave firing BEFORE loadState finishes -> must NOT save blank state!
+    boot_with_scan(mut t, sample_inc_scan_json())
+
+    t.tap("nav/library/library/shelf_refresh/shelf_scroll/grid_row_0/card_s1")
+    // Open chapter 2 (row 2 in feed: row 0=hero, row 1=c1, row 2=c2)
+    t.tap("nav/detail/detail/detail_scroll/2/ch_c2")
+    assert t.app.state.reader_chapter_index == 1
+    assert t.app.state.reader_initial_page == 0
+
+    // Swipe backward past page 0 -> boundary delta=-1 opens chapter 1 with initialPage = -1
+    t.view_event("nav/reader/reader_root/reader_canvas", "onBoundaryStep", "{\"delta\":-1}")
+    assert t.app.state.reader_chapter_index == 0
+    assert t.app.state.reader_initial_page == -1
+    assert t.prop("nav/reader/reader_root/reader_canvas", "initialPage") == "-1"
+
+    // Native opens chapter 1 at its last page (176 of 177) and emits onChapterLoaded
+    t.view_event("nav/reader/reader_root/reader_canvas", "onChapterLoaded", "{\"pageCount\":177,\"page\":176,\"openMs\":4.2}")
+    assert t.app.state.reader_total == 177
+    assert t.app.state.reader_page == 176
+    assert t.app.state.scrub_page == 176
+    assert t.app.state.progress.len() == 1
+    assert t.app.state.progress[0].chapterIndex == 0
+    assert t.app.state.progress[0].page == 176
+}
+
+test "HUD center tap syncs latest native page and autoReadChapterId without per-page saveState" {
+    let t = native.Test.open<State, Msg>(State {}, draw, on)
+    boot_with_scan(mut t, sample_inc_scan_json())
+
+    t.tap("nav/library/library/shelf_refresh/shelf_scroll/grid_row_0/card_s1")
+    t.tap("nav/detail/detail/detail_scroll/0/hero_band/cta_read")
+    assert !t.app.state.reader_hud
+    assert t.app.state.reader_page == 0
+
+    // User turns pages natively while HUD is hidden, then taps center at the last page
+    t.view_event("nav/reader/reader_root/reader_canvas", "onCenterTap", "{\"page\":176,\"total\":177,\"mode\":\"rtl\",\"autoReadChapterId\":\"c1\"}")
+    assert t.app.state.reader_hud
+    assert t.app.state.reader_page == 176
+    assert t.app.state.reader_total == 177
+    assert t.app.state.scrub_page == 176
+    assert has_read_chapter(t.app.state.read_chapters.view_of(), "c1")
+    assert t.app.state.progress.len() == 1
+    assert t.app.state.progress[0].page == 176
+    assert t.text("nav/reader/reader_root/hud_top/hud_mid/hud_perf") == "177 / 177"
+
+    // Turning pages with HUD visible must NOT spam full saveState over the bridge
+    t.view_event("nav/reader/reader_root/reader_canvas", "onPageChange", "{\"page\":120,\"total\":177,\"cacheHit\":true,\"decodeMs\":0,\"autoReadChapterId\":\"\"}")
+    assert t.app.state.reader_page == 120
+    assert !t.called("manga", "saveState").contains("\\\"page\\\":176")
+    assert !t.called("manga", "saveState").contains("\\\"page\\\":120")
+
+    // Exiting via HUD back persists state and flushes native store
+    t.tap("nav/reader/reader_root/hud_top/hud_back")
+    assert t.app.state.screen is .Detail
+    assert t.called("manga", "saveState").contains("\\\"page\\\":120")
+    assert t.called("manga", "flushState") == "[]"
+
+    // Re-enter reader (HUD hidden), press hardware back -> must NOT clobber saveState with stale page 0,
+    // and syncs fresh native progress via loadState
+    t.tap("nav/detail/detail/detail_scroll/1/ch_c1")
+    assert !t.app.state.reader_hud
+    t.back()
+    assert t.app.state.screen is .Detail
+    assert t.called("manga", "loadState") == "[]"
+    t.reply("manga", 200, "{\"libraryDir\":\"/storage/emulated/0/Just Manga\",\"defaultMode\":\"Rtl\",\"volumeKeys\":true,\"progress\":[{\"seriesId\":\"s1\",\"seriesTitle\":\"亲吻姐姐\",\"chapterId\":\"c1\",\"chapterTitle\":\"1 第01卷\",\"chapterIndex\":0,\"page\":155,\"total\":177,\"updatedAt\":1798540000000}],\"readChapters\":[\"c1\"]}")
+    assert t.app.state.progress[0].page == 155
+}
+
+test "persisted state survives cold restart, blocks pre-load AppLeave overwrite, and decodes legacy JSON" {
+    let t = native.Test.open<State, Msg>(State {}, draw, on)
+    // Simulate AppLeave firing BEFORE bootstrap finishes -> must NOT save blank state or flush!
     t.leave()
     assert t.called("manga", "saveState") == ""
+    assert t.called("manga", "flushState") == ""
 
-    let saved = PersistedData {
-        libraryDir: "/storage/emulated/0/Download/Manga",
-        defaultMode: .Webtoon,
-        volumeKeys: false,
-        progress: [ProgressEntry {
-            seriesId: "s1",
-            seriesTitle: "亲吻姐姐",
-            chapterId: "c1",
-            chapterTitle: "1 第01卷",
-            chapterIndex: 0,
-            page: 42,
-            total: 177,
-            updatedAt: 1798539900000,
-        }],
-        readChapters: ["c1"],
-    }
-    t.reply("manga", 200, std.json.encode(saved))
+    // Legacy minimal JSON missing newer fields (latestNotes, latestApkUrl, readChapters, scraped)
+    let legacy_raw = "{\"libraryDir\":\"/storage/emulated/0/Download/Manga\",\"defaultMode\":\"Webtoon\",\"volumeKeys\":false,\"progress\":[{\"seriesId\":\"s1\",\"seriesTitle\":\"亲吻姐姐\",\"chapterId\":\"c1\",\"chapterTitle\":\"1 第01卷\",\"chapterIndex\":0,\"page\":42,\"total\":177,\"updatedAt\":1798539900000}]}"
+    t.reply("manga", 200, sample_bootstrap_json(legacy_raw, false, "[]"))
     assert t.app.state.config_loaded
     assert t.app.state.library_dir == "/storage/emulated/0/Download/Manga"
     assert t.app.state.default_mode is .Webtoon
     assert !t.app.state.volume_keys
     assert t.app.state.progress.len() == 1
     assert t.app.state.progress[0].page == 42
-    assert t.app.state.read_chapters.len() == 1
+    assert t.app.state.read_chapters.len() == 0
+
+    // Corrupt stateRaw in a fresh session must keep config_loaded false and refuse overwrite
+    let t2 = native.Test.open<State, Msg>(State {}, draw, on)
+    t2.reply("manga", 200, sample_bootstrap_json("{not_valid_json", false, "[]"))
+    assert !t2.app.state.config_loaded
+    t2.leave()
+    assert t2.called("manga", "saveState") == ""
+}
+
+test "cached bootstrap renders immediately and incremental changed=false keeps library without spinner" {
+    let t = native.Test.open<State, Msg>(State {}, draw, on)
+    // Bootstrap returns warm cached library directly
+    t.reply("manga", 200, sample_bootstrap_json("", true, sample_series_array_json()))
+    assert t.app.state.series.len() == 2
+    assert !t.app.state.scanning
+    assert t.called("manga", "scanLibraryIncremental").contains("false")
+
+    // Silent incremental scan reports changed=false with empty series -> MUST NOT wipe cached series!
+    t.reply("manga", 200, "{\"changed\":false,\"rootPath\":\"/storage/emulated/0/Just Manga\",\"exists\":true,\"scanMs\":2,\"series\":[]}")
+    t.reply("manga", 200, "{\"ok\":true,\"found\":false,\"hasUpdate\":false,\"versionCode\":0,\"versionName\":\"\",\"notes\":\"\",\"releaseUrl\":\"\",\"apkUrl\":\"\"}")
+    assert t.app.state.series.len() == 2
+    assert !t.app.state.scanning
+
+    // Leave to background then return on Library -> triggers lightweight incremental scan without flashing scanning=true
+    t.leave()
+    assert t.called("manga", "flushState") == "[]"
+    t.come_back()
+    assert !t.app.state.scanning
+    assert t.app.state.scan_nonce == 2
+    assert t.called("manga", "scanLibraryIncremental").contains("false")
+    t.reply("manga", 200, "{\"changed\":false,\"rootPath\":\"/storage/emulated/0/Just Manga\",\"exists\":true,\"scanMs\":1,\"series\":[]}")
+    assert t.app.state.series.len() == 2
 }
 
 test "detail index supports long-pressing chapter to mark read and unread cleanly" {
     let t = native.Test.open<State, Msg>(State {}, draw, on)
-    boot_with_scan(mut t, sample_scan_json())
+    boot_with_scan(mut t, sample_inc_scan_json())
 
     t.tap("nav/library/library/shelf_refresh/shelf_scroll/grid_row_0/card_s1")
-    t.press("nav/detail/detail/detail_scroll/chapters_wrap/ch_c2")
+    t.press("nav/detail/detail/detail_scroll/2/ch_c2")
     t.wait(600.0)
-    t.release("nav/detail/detail/detail_scroll/chapters_wrap/ch_c2")
+    t.release("nav/detail/detail/detail_scroll/2/ch_c2")
     let req = t.called("alert", "ask")
     assert req.contains("设为已读")
     assert req.contains("本卷及之前已读")
     t.reply("alert", 1, "")
     assert t.app.state.read_chapters.len() == 2
-    assert t.text("nav/detail/detail/detail_scroll/chapters_wrap/ch_c1/ch_right/ch_meta") == "已读"
-    assert t.text("nav/detail/detail/detail_scroll/chapters_wrap/ch_c2/ch_right/ch_meta") == "已读"
+    assert t.text("nav/detail/detail/detail_scroll/1/ch_c1/ch_right/ch_meta") == "已读"
+    assert t.text("nav/detail/detail/detail_scroll/2/ch_c2/ch_right/ch_meta") == "已读"
 
-    t.press("nav/detail/detail/detail_scroll/chapters_wrap/ch_c1")
+    t.press("nav/detail/detail/detail_scroll/1/ch_c1")
     t.wait(600.0)
-    t.release("nav/detail/detail/detail_scroll/chapters_wrap/ch_c1")
+    t.release("nav/detail/detail/detail_scroll/1/ch_c1")
     assert t.called("alert", "ask").contains("设为未读")
     t.reply("alert", 0, "")
     assert t.app.state.read_chapters.len() == 1
-    assert t.text("nav/detail/detail/detail_scroll/chapters_wrap/ch_c1/ch_right/ch_meta") != "已读"
+    assert t.text("nav/detail/detail/detail_scroll/1/ch_c1/ch_right/ch_meta") != "已读"
+}
+
+test "detail feed virtualizes large chapter lists and ScrubDrag clamps boundary math" {
+    // Pure ScrubDrag boundary math
+    assert clamp_scrub_page(0, 0.0, 200.0, 0, false) == 0
+    assert clamp_scrub_page(0, 50.0, 200.0, 1, false) == 0
+    assert clamp_scrub_page(5, 50.0, 0.0, 100, false) == 0
+    assert clamp_scrub_page(5, -999.0, 200.0, 100, false) == 0
+    assert clamp_scrub_page(5, 999.0, 200.0, 100, false) == 99
+    assert clamp_scrub_page(5, -999.0, 200.0, 100, true) == 99
+    assert clamp_scrub_page(5, 999.0, 200.0, 100, true) == 0
+
+    // Virtualized detail feed with 60 chapters only renders viewport window
+    let chapters: Vec<ChapterItem> = []
+    let i: u64 = 0
+    while i < 60 {
+        chapters.push(ChapterItem {
+            id: "ch${i}",
+            title: "第 ${i + 1} 话",
+            path: "/storage/emulated/0/Just Manga/Long/ch${i}.cbz",
+            format: "CBZ",
+            sizeMb: 10.0,
+        })
+        i += 1
+    }
+    let big_series = SeriesItem {
+        id: "big1",
+        title: "超长连载测试",
+        path: "/storage/emulated/0/Just Manga/Long",
+        chapterCount: 60,
+        chapters: move chapters,
+    }
+    let init_state = State {
+        bootstrapped: true,
+        config_loaded: true,
+        has_all_files: true,
+        library_exists: true,
+        series: [move big_series],
+        selected_series_id: "big1",
+        screen: .Detail,
+    }
+    let t = native.Test.open<State, Msg>(move init_state, draw, on)
+    // First chapters are rendered in the viewport window
+    assert t.has("nav/detail/detail/detail_scroll/0/hero_band")
+    assert t.has("nav/detail/detail/detail_scroll/1/ch_ch0")
+    // Tail chapter #60 is off-screen and NOT mounted until scrolled
+    assert !t.has("nav/detail/detail/detail_scroll/60/ch_ch59")
 }
 
 test "auto-scrapes missing metadata from Bangumi and formats editorial genres" {
     let t = native.Test.open<State, Msg>(State {}, draw, on)
-    boot_with_scan(mut t, sample_scan_missing_meta_json())
+    boot_with_scan(mut t, sample_inc_scan_missing_meta_json())
 
     assert t.called("manga", "scrapeBangumi").contains("生而為狗")
     t.reply("manga", 200, "{\"ok\":true,\"seriesId\":\"s9\",\"bangumiId\":311737,\"title\":\"无意间变成狗，被喜欢的女生捡回家。\",\"author\":\"古川五势\",\"summary\":\"男主角醒来后发现自己变成了狗\",\"genres\":\"恋爱, 校园\",\"coverUri\":\"file:///bgm_311737.jpg\"}")
     assert t.app.state.scraped.len() == 1
 
     t.tap("nav/library/library/shelf_refresh/shelf_scroll/grid_row_0/card_s9")
-    assert t.text("nav/detail/detail/detail_scroll/hero_band/hero/hero_meta/hero_title") == "无意间变成狗，被喜欢的女生捡回家。"
-    assert t.text("nav/detail/detail/detail_scroll/hero_band/hero/hero_meta/hero_author").contains("古川五势")
-    assert t.text("nav/detail/detail/detail_scroll/hero_band/hero/hero_meta/hero_genres") == "恋爱 · 校园"
-    assert t.text("nav/detail/detail/detail_scroll/hero_band/summary_wrap/summary_col/summary").contains("变成了狗")
+    assert t.text("nav/detail/detail/detail_scroll/0/hero_band/hero/hero_meta/hero_title") == "无意间变成狗，被喜欢的女生捡回家。"
+    assert t.text("nav/detail/detail/detail_scroll/0/hero_band/hero/hero_meta/hero_author").contains("古川五势")
+    assert t.text("nav/detail/detail/detail_scroll/0/hero_band/hero/hero_meta/hero_genres") == "恋爱 · 校园"
+    assert t.text("nav/detail/detail/detail_scroll/0/hero_band/summary_wrap/summary_col/summary").contains("变成了狗")
 }
 
 test "minimalist settings collapses folder editor and supports one-tap scrape all" {
     let t = native.Test.open<State, Msg>(State {}, draw, on)
-    boot_with_scan(mut t, sample_scan_json())
+    boot_with_scan(mut t, sample_inc_scan_json())
 
     t.tap("nav/library/library/topbar/top_actions/settings_wrap/settings_btn")
+    assert t.has("nav/library/frozen_lib")
     // Directory editor is collapsed by default for extreme minimalism; tapping expands it
     assert !t.has("nav/settings/settings/set_scroll/dir_card/dir_editor")
     assert t.text("nav/settings/settings/set_scroll/dir_card/dir_row/dir_val") == "Just Manga"
@@ -175,11 +333,10 @@ test "minimalist settings collapses folder editor and supports one-tap scrape al
 
 test "silent and manual GitHub update checks show crimson dot and slim download bar" {
     let t = native.Test.open<State, Msg>(State {}, draw, on)
-    t.reply("manga", 200, "")
-    t.reply("manga", 200, "{\"nativeOk\":true,\"platform\":\"android\",\"apiLevel\":37,\"abi\":\"arm64-v8a\",\"model\":\"PKX110\",\"hasAllFilesAccess\":true,\"maxHeapMb\":512,\"defaultLibraryDir\":\"/storage/emulated/0/Just Manga\"}")
+    t.reply("manga", 200, sample_bootstrap_json("", false, "[]"))
+    t.reply("manga", 200, sample_inc_scan_json())
     let next_code = APP_VERSION_CODE + 100
     t.reply("manga", 200, "{\"ok\":true,\"found\":true,\"hasUpdate\":true,\"versionCode\":${next_code},\"versionName\":\"2026.12.30-0000Z\",\"notes\":\"精修版\",\"releaseUrl\":\"https://github.com/DE5DES/just-manga/releases/tag/v2026.12.30-0000Z\",\"apkUrl\":\"https://github.com/DE5DES/just-manga/releases/download/v2026.12.30-0000Z/JustManga-2026.12.30-0000Z-arm64-v8a.apk\"}")
-    t.reply("manga", 200, sample_scan_json())
 
     assert t.has("nav/library/library/topbar/top_actions/settings_wrap/update_dot")
 

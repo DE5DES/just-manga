@@ -5,11 +5,14 @@ const UPDATE_THROTTLE_MS: i64 = 86400000
 @derive(Eq, std.Json)
 pub struct State {
     screen: Screen = .Library
+    bootstrapped: bool = false
     config_loaded: bool = false
 
     // Native engine & storage status
-    ping_nonce: u64 = 1
+    ping_nonce: u64 = 0
     scan_nonce: u64 = 0
+    scan_force_full: bool = false
+    state_sync_nonce: u64 = 0
     request_access_nonce: u64 = 0
     clear_cache_nonce: u64 = 0
     native_ok: bool = false
@@ -69,7 +72,7 @@ pub struct State {
     reader_chapter_path: str = ""
     reader_chapter_title: str = ""
     reader_mode: ReadMode = .Rtl
-    reader_initial_page: u64 = 0
+    reader_initial_page: i64 = 0
     reader_page: u64 = 0
     reader_total: u64 = 0
     reader_hud: bool = false
@@ -86,7 +89,8 @@ pub struct State {
 
 @derive(Eq)
 pub enum Msg {
-    ConfigLoaded(bool, str)
+    BootstrapDone(bool, str)
+    StateSynced(bool, str)
     PingDone(bool, str)
     ScanNow
     ScanDone(bool, str)
@@ -116,7 +120,7 @@ pub enum Msg {
     ScrapeAllStart
     ScrapeDone(bool, str)
     SetReaderMode(ReadMode)
-    ToggleHud
+    ToggleHud(str)
     ReaderLoaded(str)
     ReaderPageChanged(str)
     ReaderBoundary(str)
@@ -234,12 +238,13 @@ priv fn dispatch_scrape_all_step(mut s: State) {
     s.scrape_nonce += 1
 }
 
-priv fn open_chapter_internal(mut s: State, series_id: str, chapter_idx: u64, start_page: u64, mut cmds: native.Cmds<Msg>) {
+priv fn open_chapter_internal(mut s: State, series_id: str, chapter_idx: u64, start_page: i64, mut cmds: native.Cmds<Msg>) {
     let si = find_series_index(s.series.view_of(), series_id)
     if si < 0 { return }
     let ser = s.series[si.to_u64()]
     if chapter_idx >= ser.chapters.len() { return }
     let ch = ser.chapters[chapter_idx]
+    let ui_page: u64 = if start_page < 0 { 0 } else { start_page.to_u64() }
 
     s.reader_series_id = ser.id.clone()
     s.reader_chapter_index = chapter_idx
@@ -247,11 +252,11 @@ priv fn open_chapter_internal(mut s: State, series_id: str, chapter_idx: u64, st
     s.reader_chapter_title = ch.title.clone()
     s.reader_mode = s.default_mode
     s.reader_initial_page = start_page
-    s.reader_page = start_page
+    s.reader_page = ui_page
     s.reader_total = 0
     s.reader_hud = false
     s.scrub_active = false
-    s.scrub_page = start_page
+    s.scrub_page = ui_page
     s.screen = .Reader
     cmds.haptic(.Light)
 }
@@ -282,35 +287,60 @@ priv fn has_pending_update(s: State) -> bool {
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
     match move msg {
-        .ConfigLoaded(ok, body) => {
+        .BootstrapDone(ok, body) => {
             if !ok {
                 // Keep config_loaded false on unexpected read failure so we never wipe disk data
                 return
             }
-            if body.len() > 0 {
-                let parsed = std.json.decode<PersistedData>(body) catch { _ =>
+            let parsed = std.json.decode<BootstrapReply>(body) catch { _ =>
+                return
+            }
+            s.bootstrapped = true
+            s.native_ok = parsed.ping.nativeOk
+            s.api_level = parsed.ping.apiLevel
+            s.abi = move parsed.ping.abi
+            s.model = move parsed.ping.model
+            s.max_heap_mb = parsed.ping.maxHeapMb
+            s.has_all_files = parsed.ping.hasAllFilesAccess
+            if parsed.ping.defaultLibraryDir.len() > 0 {
+                let prev_default = s.default_library_dir.clone()
+                s.default_library_dir = move parsed.ping.defaultLibraryDir
+                if s.library_dir == prev_default || s.library_dir.len() == 0 {
+                    s.library_dir = s.default_library_dir.clone()
+                    s.library_dir_input = s.default_library_dir.clone()
+                }
+            }
+            if parsed.stateRaw.len() > 0 {
+                let saved = std.json.decode<PersistedData>(parsed.stateRaw) catch { _ =>
                     // Refuse to overwrite potentially valid state on parse error
                     return
                 }
-                if parsed.libraryDir.len() > 0 {
-                    s.library_dir = parsed.libraryDir.clone()
-                    s.library_dir_input = move parsed.libraryDir
+                if saved.libraryDir.len() > 0 {
+                    s.library_dir = saved.libraryDir.clone()
+                    s.library_dir_input = move saved.libraryDir
                 }
-                s.default_mode = parsed.defaultMode
-                s.volume_keys = parsed.volumeKeys
-                s.progress = move parsed.progress
-                s.read_chapters = move parsed.readChapters
-                s.scraped = move parsed.scraped
-                s.last_update_check_at = parsed.lastUpdateCheckAt
-                s.latest_version_code = parsed.latestVersionCode
-                s.latest_version_name = move parsed.latestVersionName
-                s.latest_notes = move parsed.latestNotes
-                s.latest_release_url = move parsed.latestReleaseUrl
-                s.latest_apk_url = move parsed.latestApkUrl
+                s.default_mode = saved.defaultMode
+                s.volume_keys = saved.volumeKeys
+                s.progress = move saved.progress
+                s.read_chapters = move saved.readChapters
+                s.scraped = move saved.scraped
+                s.last_update_check_at = saved.lastUpdateCheckAt
+                s.latest_version_code = saved.latestVersionCode
+                s.latest_version_name = move saved.latestVersionName
+                s.latest_notes = move saved.latestNotes
+                s.latest_release_url = move saved.latestReleaseUrl
+                s.latest_apk_url = move saved.latestApkUrl
             }
             s.config_loaded = true
+            if parsed.library.fromCache || parsed.library.series.len() > 0 {
+                if parsed.library.rootPath.len() == 0 || parsed.library.rootPath == s.library_dir {
+                    s.library_exists = parsed.library.exists
+                    s.series = move parsed.library.series
+                }
+            }
             if s.has_all_files && s.scan_nonce == 0 {
-                s.scanning = true
+                s.scanning = s.series.len() == 0
+                s.scan_force_full = false
                 s.scan_nonce += 1
             }
             let now = cmds.time()
@@ -320,9 +350,17 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                 s.update_check_nonce += 1
             }
         }
+        .StateSynced(ok, body) => {
+            if ok && body.len() > 0 {
+                let saved = std.json.decode<PersistedData>(body) catch { _ => return }
+                s.progress = move saved.progress
+                s.read_chapters = move saved.readChapters
+            }
+        }
         .PingDone(ok, body) => {
             if ok {
                 let parsed = std.json.decode<PingReply>(body) catch { _ => PingReply {} }
+                let prev_access = s.has_all_files
                 s.native_ok = parsed.nativeOk
                 s.api_level = parsed.apiLevel
                 s.abi = move parsed.abi
@@ -337,23 +375,29 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                         s.library_dir_input = s.default_library_dir.clone()
                     }
                 }
-                if s.has_all_files && s.config_loaded && !s.scanning && s.scan_nonce == 0 {
+                if s.has_all_files && s.config_loaded && !s.scanning && (!prev_access || s.scan_nonce == 0) {
                     s.scanning = true
+                    s.scan_force_full = true
                     s.scan_nonce += 1
                 }
             }
         }
         .ScanNow => {
             s.scanning = true
+            s.scan_force_full = true
             s.scan_nonce += 1
             cmds.haptic(.Light)
         }
         .ScanDone(ok, body) => {
+            let was_full = s.scan_force_full
             s.scanning = false
+            s.scan_force_full = false
             if ok {
-                let parsed = std.json.decode<ScanReply>(body) catch { _ => ScanReply {} }
+                let parsed = std.json.decode<IncrementalScanReply>(body) catch { _ => IncrementalScanReply {} }
                 s.library_exists = parsed.exists
-                s.series = move parsed.series
+                if parsed.changed || was_full {
+                    s.series = move parsed.series
+                }
                 queue_next_auto_scrape(mut s)
             } else {
                 show_toast(mut s, "扫描失败：${body}", mut cmds)
@@ -365,17 +409,25 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         }
         .RequestAllFilesDone(_, _) => {}
         .AppReturn => {
-            s.ping_nonce += 1
-            if s.has_all_files && s.screen is .Library {
-                s.scanning = true
+            if !s.has_all_files {
+                s.ping_nonce += 1
+            } else if s.screen is .Library && s.config_loaded {
+                s.scan_force_full = false
                 s.scan_nonce += 1
             }
         }
         .AppLeave => {
             if s.screen is .Reader {
-                record_reader_progress(mut s, cmds.time())
+                if s.reader_hud {
+                    record_reader_progress(mut s, cmds.time())
+                    persist_state(s, mut cmds)
+                }
+            } else {
+                persist_state(s, mut cmds)
             }
-            persist_state(s, mut cmds)
+            if s.config_loaded {
+                cmds.call("manga", "flushState", "[]")
+            }
         }
         .GoBack => {
             match s.screen {
@@ -384,8 +436,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                         s.reader_hud = false
                         s.scrub_active = false
                     } else {
-                        record_reader_progress(mut s, cmds.time())
-                        persist_state(s, mut cmds)
+                        if s.config_loaded {
+                            cmds.call("manga", "flushState", "[]")
+                            s.state_sync_nonce += 1
+                        }
                         s.screen = .Detail
                     }
                 }
@@ -432,7 +486,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                 let p = s.progress[0]
                 s.selected_series_id = p.seriesId.clone()
                 s.summary_expanded = false
-                open_chapter_internal(mut s, p.seriesId.clone(), p.chapterIndex, p.page, mut cmds)
+                open_chapter_internal(mut s, p.seriesId.clone(), p.chapterIndex, p.page.to_i64(), mut cmds)
             }
         }
         .OpenSettings => {
@@ -458,15 +512,15 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             let pi = find_progress_index(s.progress.view_of(), series_id)
             if pi >= 0 {
                 let p = s.progress[pi.to_u64()]
-                open_chapter_internal(mut s, series_id, p.chapterIndex, p.page, mut cmds)
+                open_chapter_internal(mut s, series_id, p.chapterIndex, p.page.to_i64(), mut cmds)
             } else {
                 open_chapter_internal(mut s, series_id, 0, 0, mut cmds)
             }
         }
         .OpenChapter(series_id, ch_idx) => {
             let pi = find_progress_index(s.progress.view_of(), series_id)
-            let start_pg = if pi >= 0 && s.progress[pi.to_u64()].chapterIndex == ch_idx {
-                s.progress[pi.to_u64()].page
+            let start_pg: i64 = if pi >= 0 && s.progress[pi.to_u64()].chapterIndex == ch_idx {
+                s.progress[pi.to_u64()].page.to_i64()
             } else {
                 0
             }
@@ -607,7 +661,36 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             persist_state(s, mut cmds)
             cmds.haptic(.Select)
         }
-        .ToggleHud => {
+        .ToggleHud(body) => {
+            if body.len() > 0 {
+                let ev = std.json.decode<CenterTapEvent>(body) catch { _ => CenterTapEvent {} }
+                if ev.total > 0 {
+                    s.reader_total = ev.total
+                    s.reader_page = ev.page
+                    if !s.scrub_active {
+                        s.scrub_page = ev.page
+                    }
+                } else if ev.page > 0 {
+                    s.reader_page = ev.page
+                    if !s.scrub_active {
+                        s.scrub_page = ev.page
+                    }
+                }
+                if ev.autoReadChapterId.len() > 0 {
+                    s.read_chapters = add_read_chapter(s.read_chapters.view_of(), ev.autoReadChapterId.clone())
+                } else if s.reader_total > 0 && s.reader_page + 1 >= s.reader_total {
+                    let si = find_series_index(s.series.view_of(), s.reader_series_id)
+                    if si >= 0 {
+                        let ser = s.series[si.to_u64()]
+                        if s.reader_chapter_index < ser.chapters.len() {
+                            s.read_chapters = add_read_chapter(s.read_chapters.view_of(), ser.chapters[s.reader_chapter_index].id.clone())
+                        }
+                    }
+                }
+                if s.reader_total > 0 {
+                    record_reader_progress(mut s, cmds.time())
+                }
+            }
             s.reader_hud = !s.reader_hud
             if !s.reader_hud {
                 s.scrub_active = false
@@ -628,7 +711,9 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                 s.scrub_page = ev.page
             }
             if ev.total > 0 { s.reader_total = ev.total }
-            if s.reader_total > 0 && s.reader_page + 1 >= s.reader_total {
+            if ev.autoReadChapterId.len() > 0 {
+                s.read_chapters = add_read_chapter(s.read_chapters.view_of(), ev.autoReadChapterId.clone())
+            } else if s.reader_total > 0 && s.reader_page + 1 >= s.reader_total {
                 let si = find_series_index(s.series.view_of(), s.reader_series_id)
                 if si >= 0 {
                     let ser = s.series[si.to_u64()]
@@ -638,14 +723,19 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                 }
             }
             record_reader_progress(mut s, cmds.time())
-            persist_state(s, mut cmds)
         }
         .ReaderBoundary(body) => {
             let ev = std.json.decode<BoundaryStepEvent>(body) catch { _ => BoundaryStepEvent {} }
             if ev.delta == 0 {
                 s.scrub_active = false
-                record_reader_progress(mut s, cmds.time())
-                persist_state(s, mut cmds)
+                if s.reader_hud {
+                    record_reader_progress(mut s, cmds.time())
+                    persist_state(s, mut cmds)
+                } else if s.config_loaded {
+                    cmds.call("manga", "flushState", "[]")
+                    s.state_sync_nonce += 1
+                }
+                s.reader_hud = false
                 s.screen = .Detail
                 cmds.haptic(.Light)
             } else {
@@ -659,9 +749,12 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                     if next_i >= 0 && next_i < ser.chapters.len().to_i64() {
                         let target_idx = next_i.to_u64()
                         let target_title = ser.chapters[target_idx].title.clone()
-                        open_chapter_internal(mut s, ser.id.clone(), target_idx, 0, mut cmds)
-                        record_reader_progress(mut s, cmds.time())
-                        persist_state(s, mut cmds)
+                        let start_pg: i64 = if ev.delta < 0 { -1 } else { 0 }
+                        open_chapter_internal(mut s, ser.id.clone(), target_idx, start_pg, mut cmds)
+                        if start_pg >= 0 {
+                            record_reader_progress(mut s, cmds.time())
+                            persist_state(s, mut cmds)
+                        }
                         show_toast(mut s, target_title, mut cmds)
                     } else {
                         persist_state(s, mut cmds)
@@ -675,9 +768,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                 let is_rtl = s.reader_mode is .Rtl
                 match drag.phase {
                     .Start => {
+                        let next_page = clamp_scrub_page(s.reader_page, drag.x, track_w, s.reader_total, is_rtl)
                         s.scrub_active = true
                         s.scrub_start_page = s.reader_page
-                        s.scrub_page = clamp_scrub_page(s.scrub_start_page, drag.x, track_w, s.reader_total, is_rtl)
+                        s.scrub_page = next_page
                         cmds.haptic(.Select)
                     }
                     .Move => {
@@ -685,7 +779,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                             s.scrub_active = true
                             s.scrub_start_page = s.reader_page
                         }
-                        s.scrub_page = clamp_scrub_page(s.scrub_start_page, drag.x, track_w, s.reader_total, is_rtl)
+                        let next_page = clamp_scrub_page(s.scrub_start_page, drag.x, track_w, s.reader_total, is_rtl)
+                        if next_page != s.scrub_page {
+                            s.scrub_page = next_page
+                        }
                     }
                     .Lift => {
                         let target = clamp_scrub_page(s.scrub_start_page, drag.x, track_w, s.reader_total, is_rtl)
@@ -737,8 +834,12 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         }
         .ExitReader => {
             s.scrub_active = false
+            s.reader_hud = false
             record_reader_progress(mut s, cmds.time())
             persist_state(s, mut cmds)
+            if s.config_loaded {
+                cmds.call("manga", "flushState", "[]")
+            }
             s.screen = .Detail
             cmds.haptic(.Light)
         }
@@ -753,6 +854,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                 s.dir_editor_open = false
                 persist_state(s, mut cmds)
                 s.scanning = true
+                s.scan_force_full = true
                 s.scan_nonce += 1
                 cmds.blur()
                 show_toast(mut s, "已切换漫画目录", mut cmds)
@@ -765,6 +867,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             s.dir_editor_open = false
             persist_state(s, mut cmds)
             s.scanning = true
+            s.scan_force_full = true
             s.scan_nonce += 1
             cmds.blur()
             show_toast(mut s, "已恢复默认目录", mut cmds)
@@ -1391,194 +1494,195 @@ priv fn draw_detail(s: State, mut v: native.View<Msg>) {
                 "VOL.01 / 共 ${ser.chapterCount} 卷"
             }
 
-            v.scroll("detail_scroll", native.Style {
+            let row_count: u64 = 1 + ser.chapters.len()
+            v.feed("detail_scroll", row_count, { r => if r == 0 { 360.0 } else { 52.0 } }, native.Style {
                 flex: 1.0,
                 padding_bottom: bot_pad,
-            }) { v =>
-                // Soft ink gradient header backdrop transitioning seamlessly into INK_BG
-                v.col("hero_band", native.Style {
-                    padding_x: 18.0,
-                    padding_top: 8.0,
-                    padding_bottom: 20.0,
-                    background: native.rgb(0x131317),
-                    gradient_to: INK_BG,
-                    gradient_angle: 180.0,
-                    gap: 18.0,
-                }) { v =>
-                    v.row("hero", native.Style { gap: 16.0, align: .Start }) { v =>
-                        v.col("hero_cover", native.Style {
-                            width: 120.0,
-                            aspect: 0.69,
-                            radius: 3.0,
-                            background: INK_SURFACE,
-                            border_width: 1.0,
-                            border_color: HAIRLINE_STRONG,
-                            overflow: .Hidden,
-                            shadow_y: 12.0,
-                            shadow_blur: 24.0,
-                            shadow_color: PITCH_BLACK.fade(0.72),
-                        }) { v =>
-                            if cover.len() > 0 {
-                                v.image("hero_img", cover, .Cover, native.Style { flex: 1.0 })
+            }) { v, row =>
+                if row == 0 {
+                    // Soft ink gradient header backdrop transitioning seamlessly into INK_BG
+                    v.col("hero_band", native.Style {
+                        padding_x: 18.0,
+                        padding_top: 8.0,
+                        padding_bottom: 20.0,
+                        background: native.rgb(0x131317),
+                        gradient_to: INK_BG,
+                        gradient_angle: 180.0,
+                        gap: 18.0,
+                    }) { v =>
+                        v.row("hero", native.Style { gap: 16.0, align: .Start }) { v =>
+                            v.col("hero_cover", native.Style {
+                                width: 120.0,
+                                aspect: 0.69,
+                                radius: 3.0,
+                                background: INK_SURFACE,
+                                border_width: 1.0,
+                                border_color: HAIRLINE_STRONG,
+                                overflow: .Hidden,
+                                shadow_y: 12.0,
+                                shadow_blur: 24.0,
+                                shadow_color: PITCH_BLACK.fade(0.72),
+                            }) { v =>
+                                if cover.len() > 0 {
+                                    v.image("hero_img", cover.clone(), .Cover, native.Style { flex: 1.0 })
+                                }
+                                draw_book_spine(mut v, "hero_spine")
                             }
-                            draw_book_spine(mut v, "hero_spine")
-                        }
-                        v.col("hero_meta", native.Style { flex: 1.0, gap: 7.0, padding_top: 2.0 }) { v =>
-                            v.lines("hero_title", title, 3, native.Style {
-                                color: PAPER_WHITE,
-                                font_size: 20.0,
-                                line_height: 26.0,
-                                weight: .Heavy,
-                                letter_spacing: -0.3,
-                            })
-                            if author.len() > 0 {
-                                v.text("hero_author", "/ ${author}", native.Style {
-                                    color: INK_SUB,
-                                    font_size: 13.0,
-                                    weight: .Medium,
+                            v.col("hero_meta", native.Style { flex: 1.0, gap: 7.0, padding_top: 2.0 }) { v =>
+                                v.lines("hero_title", title.clone(), 3, native.Style {
+                                    color: PAPER_WHITE,
+                                    font_size: 20.0,
+                                    line_height: 26.0,
+                                    weight: .Heavy,
+                                    letter_spacing: -0.3,
                                 })
-                            }
-                            if genres.len() > 0 {
-                                v.lines("hero_genres", genres, 2, native.Style {
-                                    color: INK_MUTED,
-                                    font_size: 11.5,
-                                    line_height: 17.0,
-                                })
-                            }
-                            v.row("hero_stats", native.Style { gap: 10.0, margin_top: 4.0, align: .Center }) { v =>
-                                v.text("hero_vols", "${pad2(ser.chapterCount)} VOLS", native.Style {
-                                    color: CRIMSON,
-                                    font_size: 11.5,
-                                    font: .Mono,
-                                    weight: .Bold,
-                                    tabular: true,
-                                })
-                                if read_cnt > 0 {
-                                    v.text("hero_read", "·  已读 ${read_cnt}", native.Style {
+                                if author.len() > 0 {
+                                    v.text("hero_author", "/ ${author}", native.Style {
+                                        color: INK_SUB,
+                                        font_size: 13.0,
+                                        weight: .Medium,
+                                    })
+                                }
+                                if genres.len() > 0 {
+                                    v.lines("hero_genres", genres.clone(), 2, native.Style {
                                         color: INK_MUTED,
                                         font_size: 11.5,
+                                        line_height: 17.0,
+                                    })
+                                }
+                                v.row("hero_stats", native.Style { gap: 10.0, margin_top: 4.0, align: .Center }) { v =>
+                                    v.text("hero_vols", "${pad2(ser.chapterCount)} VOLS", native.Style {
+                                        color: CRIMSON,
+                                        font_size: 11.5,
                                         font: .Mono,
+                                        weight: .Bold,
                                         tabular: true,
+                                    })
+                                    if read_cnt > 0 {
+                                        v.text("hero_read", "·  已读 ${read_cnt}", native.Style {
+                                            color: INK_MUTED,
+                                            font_size: 11.5,
+                                            font: .Mono,
+                                            tabular: true,
+                                        })
+                                    }
+                                }
+                            }
+                        }
+
+                        // Editorial synopsis with thin left rule, tap to expand/collapse
+                        if summary.len() > 0 {
+                            v.row("summary_wrap", native.Style { gap: 10.0, align: .Stretch, press_opacity: 0.78 }) { v =>
+                                v.on_press(.ToggleSummary)
+                                v.space("summary_bar", native.Style { width: 2.0, background: HAIRLINE_STRONG })
+                                v.col("summary_col", native.Style { flex: 1.0, gap: 4.0 }) { v =>
+                                    v.lines("summary", summary.clone(), if s.summary_expanded { 0 } else { 4 }, native.Style {
+                                        color: INK_SUB,
+                                        font_size: 13.0,
+                                        line_height: 20.0,
                                     })
                                 }
                             }
                         }
-                    }
 
-                    // Editorial synopsis with thin left rule, tap to expand/collapse
-                    if summary.len() > 0 {
-                        v.row("summary_wrap", native.Style { gap: 10.0, align: .Stretch, press_opacity: 0.78 }) { v =>
-                            v.on_press(.ToggleSummary)
-                            v.space("summary_bar", native.Style { width: 2.0, background: HAIRLINE_STRONG })
-                            v.col("summary_col", native.Style { flex: 1.0, gap: 4.0 }) { v =>
-                                v.lines("summary", summary, if s.summary_expanded { 0 } else { 4 }, native.Style {
-                                    color: INK_SUB,
-                                    font_size: 13.0,
-                                    line_height: 20.0,
+                        // Single sharp primary CTA bar
+                        v.row("cta_read", native.Style {
+                            height: 50.0,
+                            padding_x: 18.0,
+                            radius: 4.0,
+                            background: CRIMSON,
+                            justify: .Between,
+                            align: .Center,
+                            gap: 12.0,
+                            press_scale: 0.985,
+                        }) { v =>
+                            v.on_press(.StartOrContinue(ser.id.clone()))
+                            v.row("cta_left", native.Style { flex: 1.0, gap: 10.0, align: .Center }) { v =>
+                                v.text("cta_main", cta_main.clone(), native.Style {
+                                    color: PAPER_WHITE,
+                                    font_size: 15.0,
+                                    weight: .Bold,
+                                })
+                                v.lines("cta_sub", cta_sub.clone(), 1, native.Style {
+                                    flex: 1.0,
+                                    color: PAPER_WHITE.fade(0.82),
+                                    font_size: 12.0,
+                                    font: .Mono,
+                                    tabular: true,
                                 })
                             }
+                            icon_arrow_right(mut v, "cta_arr", PAPER_WHITE)
                         }
                     }
 
-                    // Single sharp primary CTA bar
-                    v.row("cta_read", native.Style {
-                        height: 50.0,
-                        padding_x: 18.0,
-                        radius: 4.0,
-                        background: CRIMSON,
-                        justify: .Between,
+                    // Book-index header row
+                    v.col("chapters_hdr_wrap", native.Style { padding_x: 18.0, padding_top: 4.0 }) { v =>
+                        draw_editorial_section(mut v, "chapters_hdr_row", "INDEX", "书目目录", "长按标记已读")
+                    }
+                } else {
+                    let ci = row - 1
+                    let ch = ser.chapters[ci]
+                    let is_read = has_read_chapter(s.read_chapters.view_of(), ch.id)
+                    let is_current = pi >= 0 && s.progress[pi.to_u64()].chapterIndex == ci
+                    let right_note = if is_read {
+                        "已读"
+                    } else if is_current {
+                        let p = s.progress[pi.to_u64()]
+                        "P.${pad2(p.page + 1)}"
+                    } else if ch.sizeMb > 0.0 {
+                        "${ch.format} · ${ch.sizeMb}M"
+                    } else {
+                        ch.format.clone()
+                    }
+                    let row_bg = if is_current && !is_read { CRIMSON_TINT.fade(0.65) } else { native.CLEAR }
+                    let title_color = if is_read { INK_MUTED } else { PAPER_WHITE }
+                    let meta_color = if is_read { INK_MUTED.fade(0.8) } else if is_current { CRIMSON } else { INK_MUTED }
+
+                    v.row("ch_${ch.id}", native.Style {
+                        margin_x: 18.0,
+                        background: row_bg,
+                        border_bottom: 1.0,
+                        border_color: HAIRLINE,
+                        padding_y: 14.0,
+                        padding_right: 4.0,
                         align: .Center,
-                        gap: 12.0,
-                        press_scale: 0.985,
+                        gap: 10.0,
+                        press_background: INK_SURFACE,
                     }) { v =>
-                        v.on_press(.StartOrContinue(ser.id.clone()))
-                        v.row("cta_left", native.Style { flex: 1.0, gap: 10.0, align: .Center }) { v =>
-                            v.text("cta_main", cta_main, native.Style {
-                                color: PAPER_WHITE,
-                                font_size: 15.0,
-                                weight: .Bold,
-                            })
-                            v.lines("cta_sub", cta_sub, 1, native.Style {
-                                flex: 1.0,
-                                color: PAPER_WHITE.fade(0.82),
-                                font_size: 12.0,
-                                font: .Mono,
-                                tabular: true,
-                            })
-                        }
-                        icon_arrow_right(mut v, "cta_arr", PAPER_WHITE)
-                    }
-                }
-
-                // Book-index style chapter list: zero repetitive gray rounded cards
-                v.col("chapters_wrap", native.Style { padding_x: 18.0, padding_top: 4.0 }) { v =>
-                    draw_editorial_section(mut v, "chapters_hdr_row", "INDEX", "书目目录", "长按标记已读")
-
-                    let ci: u64 = 0
-                    while ci < ser.chapters.len() {
-                        let ch = ser.chapters[ci]
-                        let is_read = has_read_chapter(s.read_chapters.view_of(), ch.id)
-                        let is_current = pi >= 0 && s.progress[pi.to_u64()].chapterIndex == ci
-                        let right_note = if is_read {
-                            "已读"
-                        } else if is_current {
-                            let p = s.progress[pi.to_u64()]
-                            "P.${pad2(p.page + 1)}"
-                        } else if ch.sizeMb > 0.0 {
-                            "${ch.format} · ${ch.sizeMb}M"
-                        } else {
-                            ch.format.clone()
-                        }
-                        let row_bg = if is_current && !is_read { CRIMSON_TINT.fade(0.65) } else { native.CLEAR }
-                        let title_color = if is_read { INK_MUTED } else { PAPER_WHITE }
-                        let meta_color = if is_read { INK_MUTED.fade(0.8) } else if is_current { CRIMSON } else { INK_MUTED }
-
-                        v.row("ch_${ch.id}", native.Style {
-                            background: row_bg,
-                            border_bottom: 1.0,
-                            border_color: HAIRLINE,
-                            padding_y: 14.0,
-                            padding_right: 4.0,
-                            align: .Center,
-                            gap: 10.0,
-                            press_background: INK_SURFACE,
-                        }) { v =>
-                            v.on_press(.OpenChapter(ser.id.clone(), ci))
-                            v.on_long_press(.PromptChapterRead(ser.id.clone(), ci))
-                            v.space("ch_mark", native.Style {
-                                width: 3.0,
-                                height: 20.0,
-                                radius: 1.0,
-                                background: if is_current && !is_read { CRIMSON } else { native.CLEAR },
-                            })
-                            v.text("ch_idx", pad2(ci + 1), native.Style {
-                                width: 26.0,
-                                color: if is_current && !is_read { CRIMSON } else { INK_MUTED },
-                                font_size: 12.0,
+                        v.on_press(.OpenChapter(ser.id.clone(), ci))
+                        v.on_long_press(.PromptChapterRead(ser.id.clone(), ci))
+                        v.space("ch_mark", native.Style {
+                            width: 3.0,
+                            height: 20.0,
+                            radius: 1.0,
+                            background: if is_current && !is_read { CRIMSON } else { native.CLEAR },
+                        })
+                        v.text("ch_idx", pad2(ci + 1), native.Style {
+                            width: 26.0,
+                            color: if is_current && !is_read { CRIMSON } else { INK_MUTED },
+                            font_size: 12.0,
+                            font: .Mono,
+                            weight: if is_current && !is_read { .Bold } else { .Regular },
+                            tabular: true,
+                        })
+                        v.lines("ch_title", ch.title.clone(), 1, native.Style {
+                            flex: 1.0,
+                            color: title_color,
+                            font_size: 14.0,
+                            weight: if is_current && !is_read { .Bold } else { .Medium },
+                        })
+                        v.row("ch_right", native.Style { gap: 5.0, align: .Center }) { v =>
+                            if is_read {
+                                icon_check(mut v, "ch_chk", INK_MUTED)
+                            }
+                            v.text("ch_meta", right_note, native.Style {
+                                color: meta_color,
+                                font_size: 11.5,
                                 font: .Mono,
                                 weight: if is_current && !is_read { .Bold } else { .Regular },
                                 tabular: true,
                             })
-                            v.lines("ch_title", ch.title.clone(), 1, native.Style {
-                                flex: 1.0,
-                                color: title_color,
-                                font_size: 14.0,
-                                weight: if is_current && !is_read { .Bold } else { .Medium },
-                            })
-                            v.row("ch_right", native.Style { gap: 5.0, align: .Center }) { v =>
-                                if is_read {
-                                    icon_check(mut v, "ch_chk", INK_MUTED)
-                                }
-                                v.text("ch_meta", right_note, native.Style {
-                                    color: meta_color,
-                                    font_size: 11.5,
-                                    font: .Mono,
-                                    weight: if is_current && !is_read { .Bold } else { .Regular },
-                                    tabular: true,
-                                })
-                            }
                         }
-                        ci += 1
                     }
                 }
             }
@@ -1601,19 +1705,33 @@ priv fn draw_reader(s: State, mut v: native.View<Msg>) {
     let has_prev = false
     let has_next = false
     let next_title = ""
+    let next_path = ""
+    let series_title = ""
+    let chapter_id = ""
     let rsi = find_series_index(s.series.view_of(), s.reader_series_id)
     if rsi >= 0 {
         let rser = s.series[rsi.to_u64()]
+        series_title = effective_title(rser, s.scraped.view_of())
+        if s.reader_chapter_index < rser.chapters.len() {
+            chapter_id = rser.chapters[s.reader_chapter_index].id.clone()
+        }
         has_prev = s.reader_chapter_index > 0
         if s.reader_chapter_index + 1 < rser.chapters.len() {
             has_next = true
             next_title = rser.chapters[s.reader_chapter_index + 1].title.clone()
+            next_path = rser.chapters[s.reader_chapter_index + 1].path.clone()
         }
     }
     let has_prev_str = if has_prev { "true" } else { "false" }
     let has_next_str = if has_next { "true" } else { "false" }
+    let hud_str = if s.reader_hud { "true" } else { "false" }
     let next_title_json = escape_json_str(next_title)
-    let props = "{\"chapterPath\":${path_json},\"readingMode\":\"${mode_str}\",\"initialPage\":${s.reader_initial_page},\"jumpSpec\":\"${jump_spec}\",\"volumeKeys\":${vol_str},\"hasNextChapter\":${has_next_str},\"nextChapterTitle\":${next_title_json},\"hasPrevChapter\":${has_prev_str}}"
+    let next_path_json = escape_json_str(next_path)
+    let series_id_json = escape_json_str(s.reader_series_id.clone())
+    let series_title_json = escape_json_str(series_title)
+    let chapter_id_json = escape_json_str(chapter_id)
+    let chapter_title_json = escape_json_str(s.reader_chapter_title.clone())
+    let props = "{\"chapterPath\":${path_json},\"readingMode\":\"${mode_str}\",\"initialPage\":${s.reader_initial_page},\"jumpSpec\":\"${jump_spec}\",\"volumeKeys\":${vol_str},\"hasNextChapter\":${has_next_str},\"nextChapterTitle\":${next_title_json},\"hasPrevChapter\":${has_prev_str},\"hudVisible\":${hud_str},\"seriesId\":${series_id_json},\"seriesTitle\":${series_title_json},\"chapterId\":${chapter_id_json},\"chapterTitle\":${chapter_title_json},\"chapterIndex\":${s.reader_chapter_index},\"nextChapterPath\":${next_path_json}}"
 
     let is_rtl = s.reader_mode is .Rtl
     let shown_page = if s.scrub_active { s.scrub_page } else { s.reader_page }
@@ -1656,7 +1774,7 @@ priv fn draw_reader(s: State, mut v: native.View<Msg>) {
             bottom: 0.0,
             left: 0.0,
         }) { v =>
-            v.on_event("onCenterTap") { move _ => .ToggleHud }
+            v.on_event("onCenterTap") { move e => .ToggleHud(e.body.clone()) }
             v.on_event("onChapterLoaded") { move e => .ReaderLoaded(e.body.clone()) }
             v.on_event("onPageChange") { move e => .ReaderPageChanged(e.body.clone()) }
             v.on_event("onBoundaryStep") { move e => .ReaderBoundary(e.body.clone()) }
@@ -2161,15 +2279,20 @@ pub fn draw(s: State, mut v: native.View<Msg>) {
     v.on_return(.AppReturn)
     v.on_leave(.AppLeave)
 
-    if !s.config_loaded {
-        v.call("cfg_load", "manga", "loadState", "[]") { move r => .ConfigLoaded(r.ok, r.body.clone()) }
+    if !s.bootstrapped {
+        let arg = "[${escape_json_str(s.library_dir.clone())}]"
+        v.call("boot", "manga", "bootstrap", arg) { move r => .BootstrapDone(r.ok, r.body.clone()) }
     }
     if s.ping_nonce > 0 {
         v.call("ping_${s.ping_nonce}", "manga", "ping", "[]") { move r => .PingDone(r.ok, r.body.clone()) }
     }
     if s.scan_nonce > 0 {
-        let arg = "[${escape_json_str(s.library_dir.clone())}]"
-        v.call("scan_${s.scan_nonce}", "manga", "scanLibrary", arg) { move r => .ScanDone(r.ok, r.body.clone()) }
+        let force_str = if s.scan_force_full { "true" } else { "false" }
+        let arg = "[${escape_json_str(s.library_dir.clone())},${force_str}]"
+        v.call("scan_${s.scan_nonce}", "manga", "scanLibraryIncremental", arg) { move r => .ScanDone(r.ok, r.body.clone()) }
+    }
+    if s.state_sync_nonce > 0 {
+        v.call("sync_${s.state_sync_nonce}", "manga", "loadState", "[]") { move r => .StateSynced(r.ok, r.body.clone()) }
     }
     if s.request_access_nonce > 0 {
         v.call("req_${s.request_access_nonce}", "manga", "requestAllFilesAccess", "[]") { move r => .RequestAllFilesDone(r.ok, r.body.clone()) }
@@ -2192,16 +2315,24 @@ pub fn draw(s: State, mut v: native.View<Msg>) {
     // Real multi-screen native navigation stack for genuine slide/fullscreen transitions
     v.stack("nav") { v =>
         v.screen("library", native.Screen { header: false, background: INK_BG }) { v =>
-            if s.screen is .Library && s.search_open {
-                v.on_back(.GoBack)
+            if s.screen is .Library {
+                if s.search_open {
+                    v.on_back(.GoBack)
+                }
+                draw_library(s, mut v)
+            } else {
+                v.col("frozen_lib", native.Style { flex: 1.0, background: INK_BG }) { _ => }
             }
-            draw_library(s, mut v)
         }
 
         if s.screen is .Detail || s.screen is .Reader {
             v.screen("detail", native.Screen { header: false, background: INK_BG }) { v =>
                 v.on_back(.GoBack)
-                draw_detail(s, mut v)
+                if s.screen is .Detail {
+                    draw_detail(s, mut v)
+                } else {
+                    v.col("frozen_detail", native.Style { flex: 1.0, background: INK_BG }) { _ => }
+                }
             }
         }
 
