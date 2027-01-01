@@ -1,26 +1,22 @@
-node_modules/
+# Gradle & Android build outputs
+.gradle/
+.kotlin/
+.idea/
+build/
+app/build/
+local.properties
+*.iml
+captures/
 
-# Expo
-.expo/
-dist/
-expo-env.d.ts
-
-# Blood
-.blood/
-.blood-native/
-workspace.blood
-
-# made by npx expo prebuild, run:ios and run:android
-/ios
-/android
-
-# keys
+# Keys & signing secrets
 *.jks
-*.p8
-*.p12
-*.key
-*.mobileprovision
+*.keystore
+keystore.properties
 .env*.local
 
+# Release artifacts
+*.apk
+*.aab
+
+# OS
 .DS_Store
-npm-debug.*

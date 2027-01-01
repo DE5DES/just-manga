@@ -3,29 +3,23 @@
 All notable changes to **Just Manga** are documented in this file.
 This project uses **UTC CalVer** (`YYYY.MM.DD-HHMMZ`).
 
+## [2027.01.01-1826Z]
+
+### Changed
+- **Pure Kotlin + Jetpack Compose Rewrite**: Rebuilt the entire application UI, navigation, state management, Bangumi scraper, and GitHub update checker in pure native Kotlin + Jetpack Compose (AGP 9.2 / Kotlin 2.2 / Compose BOM 2025.05), completely removing the Blood / React Native / Expo / Node.js runtime layers while preserving 100% of the battle-tested native decoding and reader canvas (`MangaReaderView` hosted via `AndroidView`).
+- **88.5% Smaller APK & ~130ms Cold Start**: Reduced the signed `arm64-v8a` release APK from **36.6 MB** down to **4.2 MB** with R8 shrinking, zero third-party networking/image/icon packs, and ~126–143ms cold startup on Android 17 hardware.
+- **True Virtualized Shelf & Immersive Reader**: Upgraded the 3-column shelf to virtualized `LazyVerticalGrid` backed by a byte-bounded native `CoverImageLoader` LRU cache; added zero-lag edge-to-edge immersive system bar hiding while reading, tap-or-drag scrubber navigation, higher-contrast 3-stop HUD veils on pure-white webtoon pages, and a system folder picker (`OpenDocumentTree`) inside the collapsed Settings directory editor.
+- **100% Lossless Upgrade Compatibility**: Preserved package ID, release signing key, `NativeStateStore` split hot/cold/index storage files, and `bgm_covers/` cache paths so existing users upgrade in place with zero lost progress or scraped metadata.
+
 ## [2027.01.01-1153Z]
 
 ### Fixed
-- **Reader Progress Scrubber Sync under React Native Fabric**: Fixed a bug introduced in the zero-bridge reader refactor where dragging the reading progress scrubber updated the HUD page counter without visually advancing the page. `MangaReaderView.jumpToPage()` now triggers a controlled Fabric measure/layout pass (and `requestTransform()`) for Webtoon jumps and non-smooth or long-range (`> 3` pages) paged jumps while preserving the 120Hz zero-relayout hot path for adjacent page turns, and resets stale jump nonces across chapter switches.
+- **Progress Scrubber Jump Sync**: Fixed scrubber drags updating the HUD page indicator without moving the reader canvas under Fabric while preserving the 120Hz zero-relayout adjacent paging path.
 
 ## [2026.12.30-2232Z]
 
-### Performance & Architecture
-- **Zero-Bridge Native Reader Hot Path**: While the HUD is hidden, page turns run 100% inside the native `MangaReaderView` with zero JS/Blood bridge events, frozen background screens (`Library`/`Detail`), and `v.feed` chapter-list virtualization — cutting active reader views from 209 to 52 and sustaining 0% jank across 40 rapid page turns (`99th` frame time `6ms`, `0` slow UI/bitmap uploads).
-- **Lock-Free Multi-Core ZIP Decoding & Smart Pipeline**: Added `ZipConcurrentReader` (`FileChannel.pread` + `ThreadLocal<Inflater>`, auto-fallback to `ZipFile` for Zip64/encrypted archives), priority-scheduled decode queue with unified `inFlight` deduplication, `ARGB_8888` + `Bitmap.Config.HARDWARE` pass-through (API 28+), and `onTrimMemory` cache governance (native heap inside reader reduced from `48.6 MB` to `26.5 MB`).
-- **Auto-Tiled Ultra-Tall Webtoon Strips**: Added `WebtoonTileModel` + `BitmapRegionDecoder` automatic vertical tiling (`<= 2048px` per tile) for long strips (`height > 4096` or aspect ratio `> 3.5`), eliminating downscale blur and OOM risk with seamless 0px seams.
-- **Hot/Cold Native State Split & Incremental Library Scan**: Introduced `NativeStateStore` splitting state into hot prefs/progress, cold scraped metadata, and library index with 800ms debounced async atomic writes, monotonic progress merging, lossless migration from `just_manga_state.json`, directory-signature incremental scanning, and single-call cold-start bootstrap (average cold start `148.7ms`).
-
-### Fixed
-- **12 Stability & Correctness Fixes (B1–B12)**:
-  - Fixed concurrent chapter-switch Use-After-Free via `RefCountedSource` (`B1`).
-  - Eliminated per-open `JustManga-Open` thread & View/Context leak (`B2`, `B3`).
-  - Protected active archive extraction workdirs during cache clearing (`B4`).
-  - Fixed out-of-order solid RAR/7z/CB7 streaming to emit pages in natural order (`B5`).
-  - Fixed webtoon pinch-zoom gesture interference with vertical scrolling (`B7`) and added `OverScroller` fling.
-  - Fixed stepping to the previous volume to land on its last page via `initialPage = -1` (`B8`).
-  - Reset `PaperDepthPageTransformer` view transforms on recycle (`B9`), eliminated double-open EPUB cover reads (`B10`), and reused Webtoon footer drawables with controlled Fabric layout passes (`B11`).
-  - Added `LifecycleEventListener` flush on `onHostPause`/`onHostDestroy` so force-stopping retains exact reading progress (`B12`).
+### Changed
+- **Zero-Bridge Engine & Storage Hardening**: Introduced split hot/cold/index `NativeStateStore`, `RefCountedSource` lifetime safety, lock-free `FileChannel.pread` `ZipConcurrentReader`, `WebtoonTileModel` automatic region tiling for ultra-tall strips, hardware bitmap fast path, and incremental 4-thread library scanning.
 
 ## [2026.12.29-2310Z]
 

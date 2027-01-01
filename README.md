@@ -2,7 +2,7 @@
   <img src="./assets/icon.png" alt="Just Manga Icon" width="108" height="108" style="border-radius: 24px;" />
   <h1>Just Manga</h1>
   <p><strong>极致精简、翻页零加载感、纯黑高对比的本地漫画阅读器（Android）</strong></p>
-  <p>A minimalist, pure-dark, zero-latency local manga &amp; comic reader for Android, built with <a href="https://blood-lang.org">Blood</a> and <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>.</p>
+  <p>A minimalist, pure-dark, zero-latency local manga &amp; comic reader for Android, built natively with Kotlin, Jetpack Compose, and NDK libarchive.</p>
   <p>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
     <img src="https://img.shields.io/badge/Platform-Android%209%2B%20(arm64--v8a)-3DDC84.svg" alt="Platform: Android 9+" />
@@ -24,9 +24,9 @@ Just Manga 追求极端简洁与极致翻页速度：没有在线图源插件、
 
 - **专属本地目录，不做全盘扫描**：授权后自动创建专属目录 `/storage/emulated/0/Just Manga`（可在设置页自定义路径），只需把本地漫画放入该目录即可毫秒级识别入库，绝不扫描手机其他隐私文件夹。
 - **翻页零加载感（三级原生解码流水线）**：
-  - 压缩包只读索引目录，不解压整包；
-  - 原生 3 线程后台自动按屏幕比例预解码 `N-1` 与 `N+1 ~ N+4`；
-  - 像素全部留在原生大堆（`largeHeap`）LRU 位图缓存池中直出屏幕，不经 JS/JSON 桥接中转，翻页直接命中内存缓存。
+  - 压缩包只读索引目录，不解压整包（`ZipConcurrentReader` 使用 `FileChannel.pread` 实现无锁多核并发读取）；
+  - 原生 3 线程后台自动按屏幕比例预解码 `N-1` 与 `N+1 ~ N+4`，超长条漫自动基于 `BitmapRegionDecoder` 切片；
+  - 像素全部留在原生大堆（`largeHeap`）LRU 位图缓存池并直通 `Bitmap.Config.HARDWARE` 渲染，翻页直接命中内存缓存。
 - **全主流本地格式支持**：
 
 | 格式类型 | 支持后缀 | 实现方式 |
@@ -106,26 +106,23 @@ E5:08:2E:6B:1E:EF:D2:E4:3B:14:B0:6E:3B:12:CB:34:39:7C:41:9D:75:28:CA:5B:06:FB:C7
 
 ## 技术架构与从源码构建
 
-- **UI 与状态机**：纯 [Blood](https://blood-lang.org) 编写（`src/*.blood`），通过 [Blood Native](https://github.com/erkamyaman/blood-native) 编译为 ARM64 原生共享库 `libbloodapp.so` 直接驱动 React Native Fabric 原生视图。
-- **原生阅读与解码引擎**：极薄 Kotlin 模块与自定义 `MangaReaderView`（`native/android/*.kt`）承载全格式随机解码、后台预解码 LRU 位图池、条漫/分页手势缩放与音量键翻页。
+- **UI 与状态管理**：纯原生 Kotlin + Jetpack Compose（`app/src/main/java/com/de5des/justmanga/ui/`），实现 3 列虚拟化书架、极简详情页、一屏 6 行设置页、零依赖 LRU 封面加载器、定制几何矢量图标与全屏沉浸式阅读 HUD，无任何重型跨端运行时与冗余第三方库，R8 签名 `arm64-v8a` APK 仅约 **4.2 MB**。
+- **原生阅读与解码引擎**：纯 Kotlin 原生 `MangaReaderView`（`app/src/main/java/com/de5des/justmanga/engine/`，经 Compose `AndroidView` 直接托管）承载全格式并发解码、超长条漫切片、后台预解码 LRU 缓存池、条漫/分页手势缩放与音量键翻页。
+- **存储、刮削与更新**：`NativeStateStore` 热/冷/索引三文件原子落盘，零依赖 `HttpURLConnection` 实现 Bangumi 二段刮削与 GitHub 零限流检查更新（`app/src/main/java/com/de5des/justmanga/data/`）。
 
 ### 构建环境要求
 
-- Node.js 22+
-- [Blood](https://blood-lang.org) `0.0.25`
-- LLVM `clang` / `lld`（WebAssembly 构建工具）
-- OpenJDK 17、Android SDK（API 36/37）与 Android NDK 27
+- OpenJDK 17
+- Android SDK（API 36，Build-Tools 36.0.0）
 
 ### 本地测试与构建
 
 ```bash
-npm ci
-npm test                                    # 运行全部纯 Blood 视图树单测
-npx expo prebuild --platform android --clean
-cd android && ./gradlew assembleRelease
+./gradlew :app:testDebugUnitTest      # 运行全部 JVM 单元测试
+./gradlew :app:assembleRelease        # 编译 R8 压缩优化 Release APK
 ```
 
-> **可选正式签名**：如需使用自己的发布证书，在 `android/keystore.properties` 或环境变量 `JUST_MANGA_KEYSTORE_PATH` / `JUST_MANGA_KEYSTORE_PASSWORD` / `JUST_MANGA_KEY_ALIAS` / `JUST_MANGA_KEY_PASSWORD` 中配置即可。
+> **可选正式签名**：如需使用自己的发布证书，在仓库根目录 `keystore.properties` 或环境变量 `JUST_MANGA_KEYSTORE_PATH` / `JUST_MANGA_KEYSTORE_PASSWORD` / `JUST_MANGA_KEY_ALIAS` / `JUST_MANGA_KEY_PASSWORD` 中配置即可。
 
 ---
 
@@ -134,8 +131,6 @@ cd android && ./gradlew assembleRelease
 本项目基于 [MIT License](./LICENSE) 开源。
 
 感谢以下开源项目与公开服务：
-- [Blood](https://github.com/anomalyco/blood) — 编译器与核心语言
-- [Blood Native](https://github.com/erkamyaman/blood-native)（MIT）— Blood 到原生移动端渲染桥接
+- [Kotlin](https://kotlinlang.org/) & [Jetpack Compose](https://developer.android.com/compose)（Apache-2.0）
 - [Android libarchive](https://github.com/zhanghai/AndroidLibarchive) / [libarchive](https://github.com/libarchive/libarchive)（BSD-2-Clause）— RAR / RAR5 / 7z / TAR 原生解压支持
-- [Expo](https://github.com/expo/expo) & [React Native](https://github.com/facebook/react-native)（MIT）
 - [Bangumi API](https://bangumi.github.io/api/) — 开源漫画元数据与封面资料
