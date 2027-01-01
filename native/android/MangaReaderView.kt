@@ -34,6 +34,22 @@ import java.util.concurrent.atomic.AtomicInteger
 class MangaReaderView(context: Context) : FrameLayout(context) {
   companion object {
     private val PAYLOAD_RESIZE = Any()
+
+    /**
+     * React Native Fabric swallows child requestLayout() calls on native ViewGroups.
+     * Any jump backed by RecyclerView.scrollToPosition / ViewPager2.setCurrentItem(..., false)
+     * must explicitly schedule a controlled measure+layout pass, while adjacent smooth page
+     * turns keep the 120Hz zero-relayout hot path.
+     */
+    internal fun requiresMeasureAfterJump(
+      readingMode: String,
+      smooth: Boolean,
+      jumpDistance: Int,
+      layoutRequested: Boolean,
+    ): Boolean {
+      if (readingMode == "webtoon") return true
+      return !smooth || jumpDistance > 3 || layoutRequested
+    }
   }
 
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -621,6 +637,9 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
     }
 
     if (pathChanged) {
+      if (pendingJumpNonce > 0) {
+        lastJumpNonce = pendingJumpNonce
+      }
       pendingJumpPage = null
       pendingJumpNonce = 0
       reachedEndChapterId = ""
@@ -720,9 +739,19 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
         maybeTriggerWebtoonProbe(ref, adapter, clamped, force = true)
         prefetchNearbyTiles(ref, adapter.tileModel, adapterPos)
       }
+      if (requiresMeasureAfterJump(readingMode, smooth, 0, webtoonList?.isLayoutRequested == true)) {
+        scheduleControlledMeasure()
+      }
     } else {
       val adapterPos = logicalToAdapterPos(clamped, ref.pageCount)
-      pagedView?.setCurrentItem(adapterPos, smooth)
+      val pager = pagedView
+      if (pager != null) {
+        val jumpDistance = kotlin.math.abs(adapterPos - pager.currentItem)
+        pager.setCurrentItem(adapterPos, smooth)
+        if (requiresMeasureAfterJump(readingMode, smooth, jumpDistance, pager.isLayoutRequested)) {
+          scheduleControlledMeasure()
+        }
+      }
     }
     val hit = MangaPagePipeline.getCached(ref.sourceId, clamped) != null
     onPageChangedInternal(
@@ -973,7 +1002,8 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
 
   private fun forceMeasureChildren() {
     if (!isAttachedToWindow || disposed) return
-    if (isInLayout || webtoonList?.isComputingLayout == true) {
+    val pagerRv = pagedView?.getChildAt(0) as? RecyclerView
+    if (isInLayout || webtoonList?.isComputingLayout == true || pagerRv?.isComputingLayout == true) {
       scheduleControlledMeasure()
       return
     }
@@ -985,6 +1015,7 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
         MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY),
       )
       layout(left, top, right, bottom)
+      pagedView?.requestTransform()
     }
   }
 

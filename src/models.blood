@@ -1,7 +1,7 @@
 namespace app
 
-pub const APP_VERSION: str = "2026.12.30-2232Z"
-pub const APP_VERSION_CODE: u64 = 29977832
+pub const APP_VERSION: str = "2027.01.01-1153Z"
+pub const APP_VERSION_CODE: u64 = 29980073
 
 @derive(Copy, Eq, std.Json)
 pub enum ReadMode {

@@ -3,6 +3,11 @@
 All notable changes to **Just Manga** are documented in this file.
 This project uses **UTC CalVer** (`YYYY.MM.DD-HHMMZ`).
 
+## [2027.01.01-1153Z]
+
+### Fixed
+- **Reader Progress Scrubber Sync under React Native Fabric**: Fixed a bug introduced in the zero-bridge reader refactor where dragging the reading progress scrubber updated the HUD page counter without visually advancing the page. `MangaReaderView.jumpToPage()` now triggers a controlled Fabric measure/layout pass (and `requestTransform()`) for Webtoon jumps and non-smooth or long-range (`> 3` pages) paged jumps while preserving the 120Hz zero-relayout hot path for adjacent page turns, and resets stale jump nonces across chapter switches.
+
 ## [2026.12.30-2232Z]
 
 ### Performance & Architecture
