@@ -3,6 +3,11 @@
 All notable changes to **Just Manga** are documented in this file.
 This project uses **UTC CalVer** (`YYYY.MM.DD-HHMMZ`).
 
+## [2027.01.02-0915Z]
+
+### Changed
+- **Ultra-Minimalist "Slash Koma" Pure-Monochrome Icon**: Replaced the complex hand-peel woodcut icon with a razor-sharp geometric pure `#000000 / #FFFFFF` manga-page icon composed of four asymmetric panels cleaved by a diagonal blade gutter across all legacy, round, adaptive foreground, Android themed monochrome, and Android 12+ splash assets, trimming the signed `arm64-v8a` APK down to **3.94 MB**.
+
 ## [2027.01.02-0906Z]
 
 ### Changed

@@ -5,8 +5,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val versionNameValue = "2027.01.02-0906Z"
-val versionCodeValue = 29981346
+val versionNameValue = "2027.01.02-0915Z"
+val versionCodeValue = 29981355
 
 android {
     namespace = "com.de5des.justmanga"
