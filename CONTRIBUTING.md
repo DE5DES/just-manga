@@ -13,18 +13,19 @@ Please open an issue before working on large feature changes so we can align on 
 ## Development Setup
 
 Prerequisites:
-- OpenJDK 17
-- Android SDK (API 36, Build-Tools 36.0.0)
+- Node.js 22+
+- [Blood](https://blood-lang.org) `0.0.25`
+- LLVM `clang` & `lld` (for WebAssembly test/dev builds)
+- OpenJDK 17, Android SDK (API 36/37), Android NDK 27
 
 ```bash
-./gradlew :app:testDebugUnitTest
-./gradlew :app:assembleRelease
+npm ci
+npm test
 ```
 
 ## Verification Checklist for PRs
 
-1. All JVM unit tests pass (`./gradlew :app:testDebugUnitTest`).
-2. Keep UI & state management in pure Kotlin + Jetpack Compose (`app/src/main/java/com/de5des/justmanga/ui/`), data/storage/network in `data/`, and high-frequency decoding/rendering in `engine/`.
-3. Preserve `NativeStateStore` storage schema compatibility and `app/DESIGN.md` (*Ink & Paper · Editorial Panel*) visual tokens.
-4. Ensure `./gradlew :app:assembleRelease` passes with `lintVitalRelease` clean and zero warnings.
-5. Never commit keystores, credentials, copyrighted manga samples, or absolute local machine paths.
+1. All pure-Blood view-tree unit tests pass (`npm test`).
+2. Keep Blood UI/business logic in `src/*.blood` and keep native Kotlin code in `native/android/*.kt` minimal and focused on decoding/rendering/OS APIs.
+3. For Android release builds (`./gradlew assembleRelease`), verify that `lib/arm64-v8a/libbloodapp.so` is present and its Blood hash matches `assets/index.android.bundle`.
+4. Never commit keystores, credentials, copyrighted manga samples, or absolute local machine paths.

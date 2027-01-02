@@ -3,8 +3,6 @@ package com.de5des.justmanga.ui.state
 import com.de5des.justmanga.data.AppGateway
 import com.de5des.justmanga.data.BootstrapPayload
 import com.de5des.justmanga.data.ChapterItem
-import com.de5des.justmanga.data.LibraryFilter
-import com.de5des.justmanga.data.LibraryViewMode
 import com.de5des.justmanga.data.MangaModelHelpers
 import com.de5des.justmanga.data.ReadMode
 import com.de5des.justmanga.data.ScanResult
@@ -429,7 +427,7 @@ class AppControllerTest {
     }
 
     @Test
-    fun libraryViewModeFiltersGenresScrollTopAndUpdateModalWork() {
+    fun scrollTopAndUpdateModalWork() {
         val nextCode = 29980554L
         val gw = FakeGateway().apply {
             updateResult = UpdateCheckResult(
@@ -446,56 +444,6 @@ class AppControllerTest {
         val (ctrl, scope) = createController(gw, versionCode = 29980454L)
         try {
             ctrl.bootstrap()
-
-            // Toggle Grid <-> List
-            assertEquals(LibraryViewMode.Grid, ctrl.state.value.viewMode)
-            ctrl.toggleViewMode()
-            assertEquals(LibraryViewMode.List, ctrl.state.value.viewMode)
-
-            // Mark s2 fully read (1/1) and s1 partially read (1/2)
-            ctrl.markChapterRead("c3", true)
-            ctrl.markChapterRead("c1", true)
-
-            val readingList = MangaModelHelpers.visibleSeries(
-                series = ctrl.state.value.series,
-                scraped = ctrl.state.value.scrapedById,
-                progress = ctrl.state.value.progress,
-                readSet = ctrl.state.value.readChapters,
-                filter = LibraryFilter.Reading,
-                genre = "",
-                query = "",
-            )
-            val finishedList = MangaModelHelpers.visibleSeries(
-                series = ctrl.state.value.series,
-                scraped = ctrl.state.value.scrapedById,
-                progress = ctrl.state.value.progress,
-                readSet = ctrl.state.value.readChapters,
-                filter = LibraryFilter.Finished,
-                genre = "",
-                query = "",
-            )
-            assertEquals(listOf("s1"), readingList.map { it.id })
-            assertEquals(listOf("s2"), finishedList.map { it.id })
-
-            // Genre extraction & filtering
-            val genres = MangaModelHelpers.collectAllGenres(ctrl.state.value.series, ctrl.state.value.scrapedById)
-            assertTrue("校园" in genres)
-            assertTrue("愛情" in genres)
-            ctrl.setFilterGenre("校园")
-            val byGenre = MangaModelHelpers.visibleSeries(
-                series = ctrl.state.value.series,
-                scraped = ctrl.state.value.scrapedById,
-                progress = ctrl.state.value.progress,
-                readSet = ctrl.state.value.readChapters,
-                filter = ctrl.state.value.filterStatus,
-                genre = ctrl.state.value.filterGenre,
-                query = "",
-            )
-            assertEquals(listOf("s2"), byGenre.map { it.id })
-
-            ctrl.resetHomeFilters()
-            assertEquals(LibraryFilter.All, ctrl.state.value.filterStatus)
-            assertEquals("", ctrl.state.value.filterGenre)
 
             // Scroll-to-top nonce increments
             ctrl.scrollHomeTop()

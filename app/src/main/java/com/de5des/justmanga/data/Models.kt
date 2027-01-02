@@ -35,17 +35,6 @@ enum class Screen {
     Settings,
 }
 
-enum class LibraryFilter(val label: String) {
-    All("全部"),
-    Reading("在读"),
-    Finished("已读"),
-}
-
-enum class LibraryViewMode {
-    Grid,
-    List,
-}
-
 @Immutable
 data class ChapterItem(
     val id: String = "",
@@ -276,63 +265,6 @@ object MangaModelHelpers {
 
     fun isSeriesFinished(ser: SeriesItem, readSet: Set<String>): Boolean {
         return ser.chapterCount > 0 && countReadInSeries(ser, readSet) >= ser.chapterCount
-    }
-
-    fun isSeriesReading(ser: SeriesItem, progress: List<ProgressEntry>, readSet: Set<String>): Boolean {
-        if (isSeriesFinished(ser, readSet)) return false
-        return progress.any { it.seriesId == ser.id } || countReadInSeries(ser, readSet) > 0
-    }
-
-    fun extractGenresList(raw: String): List<String> {
-        if (raw.isBlank()) return emptyList()
-        return raw.split(",", "、", "·", "/")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-    }
-
-    fun collectAllGenres(
-        series: List<SeriesItem>,
-        scraped: Map<String, ScrapedMeta>,
-        limit: Int = 20,
-    ): List<String> {
-        val counts = LinkedHashMap<String, Int>()
-        for (ser in series) {
-            for (tag in extractGenresList(effectiveGenres(ser, scraped))) {
-                counts[tag] = (counts[tag] ?: 0) + 1
-            }
-        }
-        return counts.entries
-            .sortedByDescending { it.value }
-            .take(limit)
-            .map { it.key }
-    }
-
-    fun matchesGenre(ser: SeriesItem, scraped: Map<String, ScrapedMeta>, genre: String): Boolean {
-        val target = genre.trim()
-        if (target.isEmpty()) return true
-        return extractGenresList(effectiveGenres(ser, scraped)).any { it.equals(target, ignoreCase = true) }
-    }
-
-    fun visibleSeries(
-        series: List<SeriesItem>,
-        scraped: Map<String, ScrapedMeta>,
-        progress: List<ProgressEntry>,
-        readSet: Set<String>,
-        filter: LibraryFilter,
-        genre: String,
-        query: String,
-    ): List<SeriesItem> {
-        return series.filter { ser ->
-            val statusOk = when (filter) {
-                LibraryFilter.All -> true
-                LibraryFilter.Reading -> isSeriesReading(ser, progress, readSet)
-                LibraryFilter.Finished -> isSeriesFinished(ser, readSet)
-            }
-            statusOk &&
-                matchesGenre(ser, scraped, genre) &&
-                matchesQuery(ser, scraped, query)
-        }
     }
 
     fun parseSeriesArray(arr: JSONArray?): List<SeriesItem> {

@@ -42,60 +42,6 @@ fun IconSearch(color: Color, size: Dp = 19.dp, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun IconList(color: Color, size: Dp = 19.dp, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.size(size)) {
-        val sx = this.size.width / 24f
-        val sy = this.size.height / 24f
-        val sw = 2.0f * sx
-        drawLine(color, Offset(4f * sx, 7f * sy), Offset(20f * sx, 7f * sy), sw, StrokeCap.Round)
-        drawLine(color, Offset(4f * sx, 12f * sy), Offset(20f * sx, 12f * sy), sw, StrokeCap.Round)
-        drawLine(color, Offset(4f * sx, 17f * sy), Offset(14f * sx, 17f * sy), sw, StrokeCap.Round)
-    }
-}
-
-@Composable
-fun IconGrid(color: Color, size: Dp = 19.dp, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.size(size)) {
-        val sx = this.size.width / 24f
-        val sy = this.size.height / 24f
-        val sw = 1.9f * sx
-        val cr = CornerRadius(1.5f * sx, 1.5f * sy)
-        val rectSize = Size(6.8f * sx, 6.8f * sy)
-        val stroke = Stroke(width = sw)
-        drawRoundRect(color, Offset(4.0f * sx, 4.0f * sy), rectSize, cr, style = stroke)
-        drawRoundRect(color, Offset(13.2f * sx, 4.0f * sy), rectSize, cr, style = stroke)
-        drawRoundRect(color, Offset(4.0f * sx, 13.2f * sy), rectSize, cr, style = stroke)
-        drawRoundRect(color, Offset(13.2f * sx, 13.2f * sy), rectSize, cr, style = stroke)
-    }
-}
-
-@Composable
-fun IconRefresh(color: Color, size: Dp = 19.dp, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.size(size)) {
-        val sx = this.size.width / 24f
-        val sy = this.size.height / 24f
-        val sw = 2.0f * sx
-        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val topLeft = Offset(5f * sx, 5f * sy)
-        val arcSize = Size(14f * sx, 14f * sy)
-        drawArc(color, startAngle = -140f, sweepAngle = 128f, useCenter = false, topLeft = topLeft, size = arcSize, style = stroke)
-        drawArc(color, startAngle = 40f, sweepAngle = 128f, useCenter = false, topLeft = topLeft, size = arcSize, style = stroke)
-        val h1 = Path().apply {
-            moveTo(16.2f * sx, 10.6f * sy)
-            lineTo(19.2f * sx, 11.1f * sy)
-            lineTo(19.7f * sx, 7.9f * sy)
-        }
-        val h2 = Path().apply {
-            moveTo(7.8f * sx, 13.4f * sy)
-            lineTo(4.8f * sx, 12.9f * sy)
-            lineTo(4.3f * sx, 16.1f * sy)
-        }
-        drawPath(h1, color, style = stroke)
-        drawPath(h2, color, style = stroke)
-    }
-}
-
-@Composable
 fun IconSettings(color: Color, size: Dp = 19.dp, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier.size(size)) {
         val sx = this.size.width / 24f

@@ -17,7 +17,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,7 +29,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.de5des.justmanga.data.AndroidAppGateway
-import com.de5des.justmanga.data.LibraryViewMode
 import com.de5des.justmanga.data.Screen
 import com.de5des.justmanga.engine.MangaReaderKeyBus
 import com.de5des.justmanga.ui.components.CoverImageLoader
@@ -101,7 +99,6 @@ private fun JustMangaRoot(viewModel: AppViewModel) {
     val activity = LocalContext.current as? ComponentActivity
 
     val homeGridState = rememberLazyGridState()
-    val homeListState = rememberLazyListState()
 
     // Immediate zero-lag immersive system bars driven directly by top-level screen & HUD state
     LaunchedEffect(activity, state.screen, state.readerHud) {
@@ -117,11 +114,7 @@ private fun JustMangaRoot(viewModel: AppViewModel) {
 
     LaunchedEffect(state.scrollHomeTopNonce) {
         if (state.scrollHomeTopNonce > 0L) {
-            if (state.viewMode == LibraryViewMode.Grid) {
-                homeGridState.animateScrollToItem(0)
-            } else {
-                homeListState.animateScrollToItem(0)
-            }
+            homeGridState.animateScrollToItem(0)
         }
     }
 
@@ -152,13 +145,8 @@ private fun JustMangaRoot(viewModel: AppViewModel) {
         LibraryScreen(
             state = state,
             gridState = homeGridState,
-            listState = homeListState,
             onToggleSearch = controller::toggleSearch,
-            onToggleViewMode = controller::toggleViewMode,
             onScrollTop = controller::scrollHomeTop,
-            onSetFilterStatus = controller::setFilterStatus,
-            onSetFilterGenre = controller::setFilterGenre,
-            onResetFilters = controller::resetHomeFilters,
             onSearchQueryChange = controller::setSearchQuery,
             onClearSearch = controller::clearSearch,
             onOpenSettings = controller::openSettings,

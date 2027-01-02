@@ -57,12 +57,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -74,6 +78,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.de5des.justmanga.data.ReadMode
@@ -250,45 +255,118 @@ fun PlainTextButton(
     }
 }
 
+/**
+ * Zero-Material3 pull-to-refresh wrapper using NestedScrollConnection.
+ * Displays a crisp monochrome spinner box when pulled down at top of the shelf.
+ */
 @Composable
-fun FilterChip(
-    text: String,
-    active: Boolean,
-    onClick: () -> Unit,
-    compact: Boolean = false,
+fun PullToRefreshContainer(
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
 ) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val bg = when {
-        pressed -> JmColors.BgActive
-        active -> JmColors.BgControlActive
-        else -> JmColors.BgWell
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    val thresholdPx = with(density) { 68.dp.toPx() }
+    val maxPullPx = with(density) { 104.dp.toPx() }
+    val restRefreshingPx = with(density) { 46.dp.toPx() }
+
+    var pullPx by remember { mutableFloatStateOf(0f) }
+    var triggeredHaptic by remember { mutableStateOf(false) }
+
+    LaunchedEffect(refreshing) {
+        if (!refreshing) {
+            pullPx = 0f
+            triggeredHaptic = false
+        }
     }
-    Box(
-        modifier = Modifier
-            .clip(JmRadii.CtrlShape)
-            .background(bg)
-            .border(
-                width = if (active) 1.1.dp else 1.dp,
-                color = if (active) JmColors.Accent else JmColors.LineHair,
-                shape = JmRadii.CtrlShape,
-            )
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(
-                horizontal = if (compact) 12.dp else 13.dp,
-                vertical = if (compact) 6.dp else 7.5.dp,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        JmText(
-            text = text,
-            style = TextStyle(
-                fontSize = if (compact) 12.5.sp else 13.sp,
-                fontWeight = if (active) FontWeight.Black else FontWeight.SemiBold,
-                color = if (active) JmColors.InkPrimary else JmColors.InkSecondary,
-            ),
-            maxLines = 1,
-        )
+
+    val connection = remember(refreshing, thresholdPx, maxPullPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y < 0f && pullPx > 0f && !refreshing) {
+                    val next = (pullPx + available.y * 0.5f).coerceAtLeast(0f)
+                    val consumedY = (next - pullPx) / 0.5f
+                    pullPx = next
+                    if (next < thresholdPx) triggeredHaptic = false
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (!refreshing && source == NestedScrollSource.UserInput && available.y > 0f) {
+                    val next = (pullPx + available.y * 0.45f).coerceAtMost(maxPullPx)
+                    if (next >= thresholdPx && !triggeredHaptic) {
+                        triggeredHaptic = true
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    pullPx = next
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (!refreshing) {
+                    if (pullPx >= thresholdPx) {
+                        pullPx = restRefreshingPx
+                        onRefresh()
+                    } else {
+                        pullPx = 0f
+                        triggeredHaptic = false
+                    }
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    val targetOffset = when {
+        refreshing -> restRefreshingPx
+        else -> pullPx
+    }
+    val animatedOffset by animateFloatAsState(
+        targetValue = targetOffset,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.85f),
+        label = "pullRefreshOffset",
+    )
+
+    Box(modifier = modifier.nestedScroll(connection)) {
+        content()
+        if (refreshing || animatedOffset > 6f) {
+            val progress = (animatedOffset / thresholdPx).coerceIn(0f, 1f)
+            val yPx = (animatedOffset - with(density) { 26.dp.toPx() }).roundToInt()
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset { IntOffset(0, yPx) }
+                    .size(34.dp)
+                    .clip(JmRadii.CtrlShape)
+                    .background(JmColors.BgWell)
+                    .border(1.dp, if (progress >= 1f || refreshing) JmColors.Accent else JmColors.LineStrong, JmRadii.CtrlShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (refreshing) {
+                    MinimalSpinner(color = JmColors.Accent, size = 16.dp, strokeWidth = 2.dp)
+                } else {
+                    Canvas(modifier = Modifier.size(16.dp)) {
+                        drawArc(
+                            color = JmColors.Accent,
+                            startAngle = -90f,
+                            sweepAngle = 300f * progress,
+                            useCenter = false,
+                            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

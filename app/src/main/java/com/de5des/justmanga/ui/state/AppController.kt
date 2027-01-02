@@ -6,8 +6,6 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.de5des.justmanga.BuildConfig
 import com.de5des.justmanga.data.AppGateway
-import com.de5des.justmanga.data.LibraryFilter
-import com.de5des.justmanga.data.LibraryViewMode
 import com.de5des.justmanga.data.MangaModelHelpers
 import com.de5des.justmanga.data.PersistedData
 import com.de5des.justmanga.data.ProgressEntry
@@ -36,11 +34,8 @@ data class AppUiState(
     val libraryExists: Boolean = false,
     val scanning: Boolean = false,
 
-    // Library, search, filters & detail
+    // Library, search & detail
     val series: List<SeriesItem> = emptyList(),
-    val viewMode: LibraryViewMode = LibraryViewMode.Grid,
-    val filterStatus: LibraryFilter = LibraryFilter.All,
-    val filterGenre: String = "",
     val searchOpen: Boolean = false,
     val searchQuery: String = "",
     val selectedSeriesId: String = "",
@@ -274,38 +269,6 @@ class AppController(
                 )
             }
             queueNextAutoScrape()
-        }
-    }
-
-    fun toggleViewMode() {
-        _state.update { s ->
-            s.copy(
-                viewMode = if (s.viewMode == LibraryViewMode.Grid) LibraryViewMode.List else LibraryViewMode.Grid,
-            )
-        }
-    }
-
-    fun setFilterStatus(filter: LibraryFilter) {
-        _state.update { s ->
-            if (s.filterStatus == filter) s
-            else s.copy(filterStatus = filter, filterGenre = "")
-        }
-    }
-
-    fun setFilterGenre(genre: String) {
-        _state.update { s ->
-            val next = if (s.filterGenre == genre) "" else genre
-            s.copy(filterGenre = next)
-        }
-    }
-
-    fun resetHomeFilters() {
-        _state.update { s ->
-            s.copy(
-                filterStatus = LibraryFilter.All,
-                filterGenre = "",
-                searchQuery = "",
-            )
         }
     }
 

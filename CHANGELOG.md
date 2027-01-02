@@ -3,6 +3,12 @@
 All notable changes to **Just Manga** are documented in this file.
 This project uses **UTC CalVer** (`YYYY.MM.DD-HHMMZ`).
 
+## [2027.01.02-0906Z]
+
+### Changed
+- **Restored Minimalist Bookshelf & Pure-White Calligraphy Masthead**: Brought back the iconic top-left brush calligraphy wordmark (`wordmark_vagabond.png`, purified to crisp `#FFFFFF` on transparent, tap to scroll to top) with only **Search + Settings** on the top-right, matching Just Manga's original clean skeleton.
+- **Removed Unnecessary Shelf Bloat**: Removed the `全部 / 在读 / 已读` filter tabs, Bangumi genre chip bar, and Grid/List view toggle so opening the app goes straight into one clean 3-column cover wall with zero-Material3 monochrome pull-to-refresh, compact continue-reading strip, scroll-position retention, and right-edge auto-hiding fast scrubber.
+
 ## [2027.01.02-0852Z]
 
 ### Changed
