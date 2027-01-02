@@ -5,8 +5,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val versionNameValue = "2027.01.01-1826Z"
-val versionCodeValue = 29980466
+val versionNameValue = "2027.01.02-0852Z"
+val versionCodeValue = 29981332
 
 android {
     namespace = "com.de5des.justmanga"
@@ -107,7 +107,6 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.animation:animation")
-    implementation("androidx.compose.material3:material3")
 
     // Native reader canvas & multi-format decoding (RAR/RAR5/7z/TAR via NDK libarchive)
     implementation("me.zhanghai.android.libarchive:library:1.1.4")

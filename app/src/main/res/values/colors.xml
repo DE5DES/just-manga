@@ -2,5 +2,5 @@
 <resources>
     <color name="splashscreen_background">#000000</color>
     <color name="iconBackground">#000000</color>
-    <color name="ink_bg">#08080A</color>
+    <color name="ink_bg">#000000</color>
 </resources>

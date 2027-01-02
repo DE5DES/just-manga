@@ -7,8 +7,11 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,9 +26,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,8 +38,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -46,8 +45,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,13 +56,14 @@ import com.de5des.justmanga.data.ReadMode
 import com.de5des.justmanga.data.Screen
 import com.de5des.justmanga.engine.MangaReaderListener
 import com.de5des.justmanga.engine.MangaReaderView
-import com.de5des.justmanga.ui.components.IconBack
+import com.de5des.justmanga.ui.components.BackIconButton
 import com.de5des.justmanga.ui.components.IconNextVol
 import com.de5des.justmanga.ui.components.IconPrevVol
+import com.de5des.justmanga.ui.components.JmText
 import com.de5des.justmanga.ui.components.ReadingModeRail
-import com.de5des.justmanga.ui.components.pressScaleClickable
 import com.de5des.justmanga.ui.state.AppUiState
-import com.de5des.justmanga.ui.theme.JustMangaTokens
+import com.de5des.justmanga.ui.theme.JmColors
+import com.de5des.justmanga.ui.theme.JmRadii
 import kotlin.math.roundToInt
 
 @Composable
@@ -117,7 +117,7 @@ fun ReaderScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(JustMangaTokens.PitchBlack),
+            .background(JmColors.BgPure),
     ) {
         // Battle-tested native AndroidView reader canvas (120Hz zero-relayout hot path)
         AndroidView(
@@ -176,80 +176,84 @@ fun ReaderScreen(
             },
         )
 
-        // Top HUD bar with crisp vertical gradient veil
+        // 100% Solid Pure-Black Top HUD Bar (Zero Translucency, High Contrast over White Manga Pages)
         AnimatedVisibility(
             visible = state.readerHud,
             enter = fadeIn() + slideInVertically { -it / 2 },
             exit = fadeOut() + slideOutVertically { -it / 2 },
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color.Black.copy(alpha = 0.96f),
-                            0.68f to Color.Black.copy(alpha = 0.82f),
-                            1.0f to Color.Transparent,
-                        )
-                    )
-                    .statusBarsPadding()
-                    .padding(start = 12.dp, end = 14.dp, top = 8.dp, bottom = 18.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .background(JmColors.BgPure)
+                    .statusBarsPadding(),
             ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 14.dp, top = 8.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BackIconButton(onClick = onExitReader, description = "退出阅读")
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        JmText(
+                            text = state.readerChapterTitle,
+                            style = TextStyle(
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Black,
+                                color = JmColors.InkPrimary,
+                            ),
+                            maxLines = 1,
+                        )
+                        JmText(
+                            text = pageDisplay,
+                            style = TextStyle(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = JmColors.InkSecondary,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            maxLines = 1,
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .height(26.dp)
+                            .clip(JmRadii.InnerShape)
+                            .background(JmColors.BgPanel)
+                            .border(1.dp, JmColors.LineStrong, JmRadii.InnerShape)
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        JmText(
+                            text = state.readerMode.displayName,
+                            style = TextStyle(
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = JmColors.InkPrimary,
+                            ),
+                            maxLines = 1,
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
-                        .semantics { contentDescription = "退出阅读" }
-                        .pressScaleClickable(pressedScale = 0.88f) { onExitReader() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    IconBack(color = JustMangaTokens.PaperWhite)
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = state.readerChapterTitle,
-                        color = JustMangaTokens.PaperWhite,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = pageDisplay,
-                        style = JustMangaTokens.MonoTabular,
-                        color = JustMangaTokens.InkSub,
-                        fontSize = 11.5.sp,
-                    )
-                }
-
-                val badgeShape = RoundedCornerShape(JustMangaTokens.RadiusSharp)
-                Box(
-                    modifier = Modifier
-                        .height(26.dp)
-                        .clip(badgeShape)
-                        .background(JustMangaTokens.InkBg.copy(alpha = 0.78f))
-                        .border(1.dp, JustMangaTokens.HairlineStrong, badgeShape)
-                        .padding(horizontal = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = state.readerMode.displayName,
-                        color = JustMangaTokens.PaperWhite,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(JmColors.LineHair),
+                )
             }
         }
 
-        // Floating page preview pill while dragging scrubber
+        // Solid Pure-Black Floating Page Preview Badge while Scrubbing
         AnimatedVisibility(
             visible = state.readerHud && scrubActive && state.readerTotal > 0,
             enter = fadeIn() + slideInVertically { it / 3 },
@@ -257,35 +261,39 @@ fun ReaderScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 144.dp),
+                .padding(bottom = 142.dp),
         ) {
-            val pillShape = RoundedCornerShape(JustMangaTokens.RadiusControl)
             Row(
                 modifier = Modifier
-                    .clip(pillShape)
-                    .background(JustMangaTokens.InkBg.copy(alpha = 0.95f))
-                    .border(1.dp, JustMangaTokens.Crimson, pillShape)
+                    .clip(JmRadii.CtrlShape)
+                    .background(JmColors.BgWell)
+                    .border(1.2.dp, JmColors.Accent, JmRadii.CtrlShape)
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
+                JmText(
                     text = "P.${MangaModelHelpers.pad2(shownPage + 1)}",
-                    style = JustMangaTokens.MonoTabular,
-                    color = JustMangaTokens.PaperWhite,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
+                    style = TextStyle(
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Black,
+                        color = JmColors.InkPrimary,
+                        fontFeatureSettings = "tnum",
+                    ),
                 )
-                Text(
+                JmText(
                     text = "/ ${MangaModelHelpers.pad2(state.readerTotal)}",
-                    style = JustMangaTokens.MonoTabular,
-                    color = JustMangaTokens.InkMuted,
-                    fontSize = 13.sp,
+                    style = TextStyle(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = JmColors.InkTertiary,
+                        fontFeatureSettings = "tnum",
+                    ),
                 )
             }
         }
 
-        // Bottom HUD control deck: interactive RTL-aware scrubber + volume step + 3-mode rail
+        // 100% Solid Pure-Black Bottom HUD Control Deck
         AnimatedVisibility(
             visible = state.readerHud,
             enter = fadeIn() + slideInVertically { it / 2 },
@@ -294,96 +302,111 @@ fun ReaderScreen(
         ) {
             val leftStep = if (isRtl) 1 else -1
             val rightStep = if (isRtl) -1 else 1
-            val stepBtnShape = RoundedCornerShape(JustMangaTokens.RadiusControl)
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color.Transparent,
-                            0.20f to Color.Black.copy(alpha = 0.84f),
-                            1.0f to Color.Black.copy(alpha = 0.96f),
-                        )
-                    )
-                    .navigationBarsPadding()
-                    .padding(horizontal = JustMangaTokens.PagePaddingH)
-                    .padding(top = 22.dp, bottom = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .background(JmColors.BgPure)
+                    .navigationBarsPadding(),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(JmColors.LineHair),
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(stepBtnShape)
-                            .background(JustMangaTokens.InkSurface.copy(alpha = 0.9f))
-                            .border(1.dp, JustMangaTokens.Hairline, stepBtnShape)
-                            .semantics { contentDescription = if (isRtl) "下一卷" else "上一卷" }
-                            .pressScaleClickable(pressedScale = 0.90f, haptic = HapticFeedbackType.TextHandleMove) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ReaderStepButton(
+                            description = if (isRtl) "下一卷" else "上一卷",
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onStepChapter(leftStep)
                             },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        IconPrevVol(color = JustMangaTokens.PaperWhite)
-                    }
+                        ) {
+                            IconPrevVol(color = JmColors.InkPrimary)
+                        }
 
-                    ReaderScrubberTrack(
-                        shownPage = shownPage,
-                        totalPages = state.readerTotal,
-                        isRtl = isRtl,
-                        scrubActive = scrubActive,
-                        onScrubStart = { target ->
-                            scrubActive = true
-                            scrubPage = target
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        },
-                        onScrubMove = { target ->
-                            if (target != scrubPage) {
+                        ReaderScrubberTrack(
+                            shownPage = shownPage,
+                            totalPages = state.readerTotal,
+                            isRtl = isRtl,
+                            scrubActive = scrubActive,
+                            onScrubStart = { target ->
+                                scrubActive = true
                                 scrubPage = target
-                            }
-                        },
-                        onScrubEnd = { target ->
-                            scrubActive = false
-                            scrubPage = target
-                            if (target != state.readerPage) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onJumpToPage(target)
-                            }
-                        },
-                        onScrubCancel = {
-                            scrubActive = false
-                            scrubPage = state.readerPage
-                        },
-                        modifier = Modifier.weight(1f).height(48.dp),
-                    )
+                            },
+                            onScrubMove = { target ->
+                                if (target != scrubPage) {
+                                    scrubPage = target
+                                }
+                            },
+                            onScrubEnd = { target ->
+                                scrubActive = false
+                                scrubPage = target
+                                if (target != state.readerPage) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onJumpToPage(target)
+                                }
+                            },
+                            onScrubCancel = {
+                                scrubActive = false
+                                scrubPage = state.readerPage
+                            },
+                            modifier = Modifier.weight(1f).height(46.dp),
+                        )
 
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(stepBtnShape)
-                            .background(JustMangaTokens.InkSurface.copy(alpha = 0.9f))
-                            .border(1.dp, JustMangaTokens.Hairline, stepBtnShape)
-                            .semantics { contentDescription = if (isRtl) "上一卷" else "下一卷" }
-                            .pressScaleClickable(pressedScale = 0.90f, haptic = HapticFeedbackType.TextHandleMove) {
+                        ReaderStepButton(
+                            description = if (isRtl) "上一卷" else "下一卷",
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onStepChapter(rightStep)
                             },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        IconNextVol(color = JustMangaTokens.PaperWhite)
+                        ) {
+                            IconNextVol(color = JmColors.InkPrimary)
+                        }
                     }
-                }
 
-                ReadingModeRail(
-                    active = state.readerMode,
-                    onSelect = onSetReaderMode,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                    ReadingModeRail(
+                        active = state.readerMode,
+                        onSelect = onSetReaderMode,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun ReaderStepButton(
+    description: String,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed = interaction.collectIsPressedAsState().value
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(JmRadii.CtrlShape)
+            .background(if (pressed) JmColors.BgActive else JmColors.BgWell)
+            .border(1.dp, JmColors.LineStrong, JmRadii.CtrlShape)
+            .semantics { contentDescription = description }
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        content()
     }
 }
 
@@ -470,36 +493,35 @@ private fun ReaderScrubberTrack(
         val maxThumbPx = (trackWidthPx - thumbSizePx).coerceAtLeast(0f)
         val thumbOffsetPx = if (isRtl) (1f - ratio) * maxThumbPx else ratio * maxThumbPx
 
-        // 3dp progress rail
+        // 3dp solid monochrome progress rail
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(3.dp)
                 .clip(RoundedCornerShape(1.5.dp))
-                .background(JustMangaTokens.PaperWhite.copy(alpha = 0.22f)),
+                .background(JmColors.LineStrong),
         ) {
             Box(
                 modifier = Modifier
                     .align(if (isRtl) Alignment.CenterEnd else Alignment.CenterStart)
                     .fillMaxWidth(ratio.coerceIn(0f, 1f))
                     .fillMaxHeight()
-                    .background(JustMangaTokens.Crimson),
+                    .background(JmColors.Accent),
             )
         }
 
-        // Thumb indicator
+        // Crisp 3dp micro-rounded square pure-white thumb
         Box(
             modifier = Modifier
                 .offset { IntOffset(thumbOffsetPx.roundToInt(), 0) }
                 .size(thumbSizeDp)
                 .graphicsLayer {
-                    val s = if (scrubActive) 1.35f else 1f
+                    val s = if (scrubActive) 1.3f else 1f
                     scaleX = s
                     scaleY = s
                 }
-                .clip(CircleShape)
-                .background(JustMangaTokens.PaperWhite)
-                .border(2.5.dp, JustMangaTokens.Crimson, CircleShape),
+                .clip(JmRadii.InnerShape)
+                .background(JmColors.Accent),
         )
 
         // End labels
@@ -511,17 +533,23 @@ private fun ReaderScrubberTrack(
                     .padding(bottom = 1.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
+                JmText(
                     text = leftEndLbl,
-                    style = JustMangaTokens.MonoTabular,
-                    color = JustMangaTokens.InkSub,
-                    fontSize = 9.5.sp,
+                    style = TextStyle(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = JmColors.InkTertiary,
+                        fontFeatureSettings = "tnum",
+                    ),
                 )
-                Text(
+                JmText(
                     text = rightEndLbl,
-                    style = JustMangaTokens.MonoTabular,
-                    color = JustMangaTokens.InkSub,
-                    fontSize = 9.5.sp,
+                    style = TextStyle(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = JmColors.InkTertiary,
+                        fontFeatureSettings = "tnum",
+                    ),
                 )
             }
         }

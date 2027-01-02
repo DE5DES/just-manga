@@ -6,6 +6,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.de5des.justmanga.BuildConfig
 import com.de5des.justmanga.data.AppGateway
+import com.de5des.justmanga.data.LibraryFilter
+import com.de5des.justmanga.data.LibraryViewMode
 import com.de5des.justmanga.data.MangaModelHelpers
 import com.de5des.justmanga.data.PersistedData
 import com.de5des.justmanga.data.ProgressEntry
@@ -34,13 +36,17 @@ data class AppUiState(
     val libraryExists: Boolean = false,
     val scanning: Boolean = false,
 
-    // Library, search & detail
+    // Library, search, filters & detail
     val series: List<SeriesItem> = emptyList(),
+    val viewMode: LibraryViewMode = LibraryViewMode.Grid,
+    val filterStatus: LibraryFilter = LibraryFilter.All,
+    val filterGenre: String = "",
     val searchOpen: Boolean = false,
     val searchQuery: String = "",
     val selectedSeriesId: String = "",
     val summaryExpanded: Boolean = false,
     val dirEditorOpen: Boolean = false,
+    val scrollHomeTopNonce: Long = 0L,
 
     // Preferences, progress & scraped metadata
     val defaultMode: ReadMode = ReadMode.Rtl,
@@ -60,6 +66,8 @@ data class AppUiState(
 
     // Update check status
     val updateChecking: Boolean = false,
+    val updateModalOpen: Boolean = false,
+    val ignoredVersionCode: Long = 0L,
     val lastUpdateCheckAt: Long = 0L,
     val latestVersionCode: Long = 0L,
     val latestVersionName: String = "",
@@ -85,7 +93,9 @@ data class AppUiState(
     val toastNonce: Long = 0L,
 ) {
     fun hasPendingUpdate(currentVersionCode: Long = BuildConfig.APP_VERSION_CODE): Boolean {
-        return latestVersionCode > currentVersionCode && latestVersionName.isNotEmpty()
+        return latestVersionCode > currentVersionCode &&
+            latestVersionCode != ignoredVersionCode &&
+            latestVersionName.isNotEmpty()
     }
 
     fun selectedSeries(): SeriesItem? = series.firstOrNull { it.id == selectedSeriesId }
@@ -265,6 +275,42 @@ class AppController(
             }
             queueNextAutoScrape()
         }
+    }
+
+    fun toggleViewMode() {
+        _state.update { s ->
+            s.copy(
+                viewMode = if (s.viewMode == LibraryViewMode.Grid) LibraryViewMode.List else LibraryViewMode.Grid,
+            )
+        }
+    }
+
+    fun setFilterStatus(filter: LibraryFilter) {
+        _state.update { s ->
+            if (s.filterStatus == filter) s
+            else s.copy(filterStatus = filter, filterGenre = "")
+        }
+    }
+
+    fun setFilterGenre(genre: String) {
+        _state.update { s ->
+            val next = if (s.filterGenre == genre) "" else genre
+            s.copy(filterGenre = next)
+        }
+    }
+
+    fun resetHomeFilters() {
+        _state.update { s ->
+            s.copy(
+                filterStatus = LibraryFilter.All,
+                filterGenre = "",
+                searchQuery = "",
+            )
+        }
+    }
+
+    fun scrollHomeTop() {
+        _state.update { it.copy(scrollHomeTopNonce = it.scrollHomeTopNonce + 1L) }
     }
 
     fun toggleSearch() {
@@ -641,6 +687,10 @@ class AppController(
      */
     fun handleBack(): Boolean {
         val s = _state.value
+        if (s.updateModalOpen) {
+            _state.update { it.copy(updateModalOpen = false) }
+            return true
+        }
         return when (s.screen) {
             Screen.Reader -> {
                 if (s.readerHud) {
@@ -740,6 +790,32 @@ class AppController(
         }
     }
 
+    fun tapVersionRow() {
+        if (_state.value.hasPendingUpdate(currentVersionCode)) {
+            _state.update { it.copy(updateModalOpen = true) }
+        } else {
+            checkUpdateManual()
+        }
+    }
+
+    fun closeUpdateModal() {
+        _state.update { it.copy(updateModalOpen = false) }
+    }
+
+    fun ignoreCurrentUpdate() {
+        _state.update {
+            it.copy(
+                ignoredVersionCode = it.latestVersionCode,
+                updateModalOpen = false,
+            )
+        }
+    }
+
+    fun dismissToast() {
+        toastJob?.cancel()
+        _state.update { it.copy(toast = "") }
+    }
+
     fun checkUpdateManual() {
         if (_state.value.updateChecking) return
         triggerUpdateCheck(manual = true)
@@ -796,6 +872,7 @@ class AppController(
 
     fun downloadUpdate() {
         val s = _state.value
+        _state.update { it.copy(updateModalOpen = false) }
         val target = s.latestApkUrl.ifBlank { s.latestReleaseUrl }
         if (target.isNotEmpty()) {
             gateway.openExternalUrl(target)

@@ -1,22 +1,34 @@
 package com.de5des.justmanga.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,124 +36,396 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.de5des.justmanga.data.ReadMode
-import com.de5des.justmanga.ui.theme.JustMangaTokens
+import com.de5des.justmanga.ui.theme.JmColors
+import com.de5des.justmanga.ui.theme.JmMotion
+import com.de5des.justmanga.ui.theme.JmRadii
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-/**
- * Tactile spring press scale modifier without heavy Material ripple blur.
- */
-fun Modifier.pressScaleClickable(
-    pressedScale: Float = 0.965f,
-    haptic: HapticFeedbackType? = null,
+@Composable
+fun JmText(
+    text: String,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Ellipsis,
+) {
+    BasicText(
+        text = text,
+        style = style,
+        modifier = modifier,
+        maxLines = maxLines,
+        overflow = overflow,
+    )
+}
+
+@Composable
+fun InsetRule(
+    modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 18.dp,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding)
+            .height(1.dp)
+            .background(JmColors.LineHair),
+    )
+}
+
+@Composable
+fun BackIconButton(
     onClick: () -> Unit,
-): Modifier = composed {
+    description: String = "返回",
+) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = JustMangaTokens.SpringCrispFloat,
-        label = "pressScale",
-    )
-    val haptics = LocalHapticFeedback.current
-    this
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        }
-        .clickable(
-            interactionSource = interaction,
-            indication = null,
-            onClick = {
-                haptic?.let { haptics.performHapticFeedback(it) }
-                onClick()
-            },
-        )
-}
-
-/**
- * Physical tankobon book spine groove overlay on the left edge of any manga cover.
- */
-@Composable
-fun BookSpineOverlay(modifier: Modifier = Modifier) {
-    Row(modifier = modifier.width(5.dp).fillMaxHeight()) {
-        Box(modifier = Modifier.width(2.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.16f)))
-        Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(Color.Black.copy(alpha = 0.45f)))
-        Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.08f)))
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(JmRadii.CtrlShape)
+            .background(if (pressed) JmColors.BgActive else Color.Transparent)
+            .semantics { contentDescription = description }
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        IconBack(color = JmColors.InkPrimary, size = 20.dp)
     }
 }
 
-/**
- * Editorial section header with mono index tag and 1dp hairline rule.
- */
 @Composable
-fun EditorialSectionHeader(
-    indexLabel: String,
-    title: String,
-    rightHint: String = "",
+fun HeaderIconButton(
+    size: Dp,
+    description: String,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(JmRadii.CtrlShape)
+            .background(if (pressed) JmColors.BgActive else Color.Transparent)
+            .semantics { contentDescription = description }
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        content()
+    }
+}
+
+@Composable
+fun SolidPrimaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    fontSizeSp: Float = 14.5f,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 18.dp, vertical = 13.dp),
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    Box(
+        modifier = modifier
+            .clip(JmRadii.CtrlShape)
+            .background(if (pressed) JmColors.BgActive else JmColors.BgCta)
+            .border(1.2.dp, JmColors.Accent, JmRadii.CtrlShape)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(contentPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        JmText(
+            text = text,
+            style = TextStyle(
+                fontSize = fontSizeSp.sp,
+                fontWeight = FontWeight.Black,
+                color = JmColors.InkPrimary,
+            ),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+fun SolidConcreteButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    textColor: Color = JmColors.InkPrimary,
+    fontSizeSp: Float = 14.0f,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    Box(
+        modifier = modifier
+            .clip(JmRadii.CtrlShape)
+            .background(if (pressed) JmColors.BgActive else JmColors.BgPanel)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(contentPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        JmText(
+            text = text,
+            style = TextStyle(
+                fontSize = fontSizeSp.sp,
+                fontWeight = FontWeight.Bold,
+                color = textColor,
+            ),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+fun PlainTextButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    textColor: Color = JmColors.InkSecondary,
+    fontSizeSp: Float = 13.5f,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    Box(
+        modifier = modifier
+            .clip(JmRadii.CtrlShape)
+            .graphicsLayer { alpha = if (pressed) 0.55f else 1f }
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(contentPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        JmText(
+            text = text,
+            style = TextStyle(
+                fontSize = fontSizeSp.sp,
+                fontWeight = FontWeight.Bold,
+                color = textColor,
+            ),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+fun FilterChip(
+    text: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    compact: Boolean = false,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val bg = when {
+        pressed -> JmColors.BgActive
+        active -> JmColors.BgControlActive
+        else -> JmColors.BgWell
+    }
+    Box(
+        modifier = Modifier
+            .clip(JmRadii.CtrlShape)
+            .background(bg)
+            .border(
+                width = if (active) 1.1.dp else 1.dp,
+                color = if (active) JmColors.Accent else JmColors.LineHair,
+                shape = JmRadii.CtrlShape,
+            )
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(
+                horizontal = if (compact) 12.dp else 13.dp,
+                vertical = if (compact) 6.dp else 7.5.dp,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        JmText(
+            text = text,
+            style = TextStyle(
+                fontSize = if (compact) 12.5.sp else 13.sp,
+                fontWeight = if (active) FontWeight.Black else FontWeight.SemiBold,
+                color = if (active) JmColors.InkPrimary else JmColors.InkSecondary,
+            ),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+fun ConcreteTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    tnum: Boolean = false,
+    imeAction: ImeAction = ImeAction.Done,
+    onImeAction: (() -> Unit)? = null,
+    horizontalPadding: Dp = 13.dp,
+) {
+    val textStyle = TextStyle(
+        fontSize = 14.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = JmColors.InkPrimary,
+        fontFeatureSettings = if (tnum) "tnum" else null,
+    )
+    Box(
+        modifier = modifier
+            .clip(JmRadii.CtrlShape)
+            .background(JmColors.BgWell)
+            .border(1.dp, JmColors.LineStrong, JmRadii.CtrlShape)
+            .padding(horizontal = horizontalPadding, vertical = 11.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        if (value.isEmpty()) {
+            JmText(
+                text = placeholder,
+                style = textStyle.copy(color = JmColors.InkMuted),
+                maxLines = 1,
+            )
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = textStyle,
+            cursorBrush = SolidColor(JmColors.Accent),
+            keyboardOptions = KeyboardOptions(
+                autoCorrectEnabled = false,
+                imeAction = imeAction,
+            ),
+            keyboardActions = KeyboardActions(
+                onSearch = { onImeAction?.invoke() },
+                onDone = { onImeAction?.invoke() },
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+fun DualConcreteToggle(
+    leftLabel: String,
+    rightLabel: String,
+    rightActive: Boolean,
+    onSelectLeft: () -> Unit,
+    onSelectRight: () -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = 36.dp,
+) {
+    val haptics = LocalHapticFeedback.current
+    Row(
+        modifier = modifier
+            .height(height)
+            .clip(JmRadii.CtrlShape)
+            .background(JmColors.BgWell)
+            .border(1.dp, JmColors.LineHair, JmRadii.CtrlShape)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        DualToggleItem(
+            label = leftLabel,
+            active = !rightActive,
+            onClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onSelectLeft()
+            },
+            modifier = Modifier.weight(1f),
+        )
+        DualToggleItem(
+            label = rightLabel,
+            active = rightActive,
+            onClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onSelectRight()
+            },
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun DualToggleItem(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = indexLabel,
-                    style = JustMangaTokens.MonoTabular,
-                    color = JustMangaTokens.Crimson,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = title,
-                    color = JustMangaTokens.InkSub,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.8.sp,
-                )
-            }
-            if (rightHint.isNotEmpty()) {
-                Text(
-                    text = rightHint,
-                    fontFamily = FontFamily.Monospace,
-                    color = JustMangaTokens.InkMuted,
-                    fontSize = 11.sp,
-                )
-            }
-        }
-        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(JustMangaTokens.Hairline))
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val bg = when {
+        active && pressed -> JmColors.BgActive
+        active -> JmColors.BgControlActive
+        pressed -> JmColors.BgPanel
+        else -> Color.Transparent
+    }
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .clip(JmRadii.InnerShape)
+            .background(bg)
+            .then(
+                if (active) Modifier.border(1.2.dp, JmColors.Accent, JmRadii.InnerShape)
+                else Modifier,
+            )
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        JmText(
+            text = label,
+            style = TextStyle(
+                fontSize = 12.5.sp,
+                fontWeight = if (active) FontWeight.Black else FontWeight.SemiBold,
+                color = if (active) JmColors.InkPrimary else JmColors.InkTertiary,
+            ),
+            maxLines = 1,
+        )
     }
 }
 
 /**
- * Spring-animated 3-way reading mode segmented rail (Webtoon / RTL / LTR).
+ * Spring-animated 3-way reading mode segmented rail (Webtoon / RTL / LTR) using monochrome
+ * charcoal-surface + crisp 1.2dp pure-white outline active thumb (zero large solid white block).
  */
 @Composable
 fun ReadingModeRail(
@@ -153,19 +437,17 @@ fun ReadingModeRail(
 ) {
     val animatedIndex by animateFloatAsState(
         targetValue = active.indexFloat(),
-        animationSpec = JustMangaTokens.SpringCrispFloat,
+        animationSpec = JmMotion.SpringCrispFloat,
         label = "modeRailPos",
     )
     val haptics = LocalHapticFeedback.current
-    val outerShape = RoundedCornerShape(if (compact) 4.dp else 5.dp)
-    val pillShape = RoundedCornerShape(if (compact) 2.5.dp else 3.dp)
 
     BoxWithConstraints(
         modifier = modifier
             .height(height)
-            .clip(outerShape)
-            .background(JustMangaTokens.InkSurface)
-            .border(1.dp, JustMangaTokens.Hairline, outerShape)
+            .clip(JmRadii.CtrlShape)
+            .background(JmColors.BgWell)
+            .border(1.dp, JmColors.LineHair, JmRadii.CtrlShape)
             .padding(3.dp),
     ) {
         val segWidth = maxWidth / 3f
@@ -174,8 +456,9 @@ fun ReadingModeRail(
                 .offset { IntOffset((animatedIndex * segWidth.toPx()).roundToInt(), 0) }
                 .width(segWidth)
                 .fillMaxHeight()
-                .clip(pillShape)
-                .background(JustMangaTokens.Crimson),
+                .clip(JmRadii.InnerShape)
+                .background(JmColors.BgControlActive)
+                .border(1.2.dp, JmColors.Accent, JmRadii.InnerShape),
         )
         Row(modifier = Modifier.fillMaxSize()) {
             listOf(ReadMode.Webtoon, ReadMode.Rtl, ReadMode.Ltr).forEach { mode ->
@@ -193,12 +476,14 @@ fun ReadingModeRail(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
+                    JmText(
                         text = mode.displayName,
-                        color = if (isSelected) JustMangaTokens.PaperWhite else JustMangaTokens.InkSub,
-                        fontSize = if (compact) 12.sp else 13.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        letterSpacing = if (compact) 0.sp else 0.6.sp,
+                        style = TextStyle(
+                            fontSize = if (compact) 12.sp else 13.sp,
+                            fontWeight = if (isSelected) FontWeight.Black else FontWeight.SemiBold,
+                            color = if (isSelected) JmColors.InkPrimary else JmColors.InkTertiary,
+                        ),
+                        maxLines = 1,
                     )
                 }
             }
@@ -206,51 +491,168 @@ fun ReadingModeRail(
     }
 }
 
-/**
- * Editorial floating toast banner with left crimson blade accent.
- */
 @Composable
-fun EditorialToastOverlay(
+fun MinimalSpinner(
+    color: Color = JmColors.Accent,
+    size: Dp = 18.dp,
+    strokeWidth: Dp = 2.dp,
+) {
+    val transition = rememberInfiniteTransition(label = "spinner")
+    val angle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "angle",
+    )
+    Canvas(modifier = Modifier.size(size)) {
+        drawArc(
+            color = color.copy(alpha = 0.22f),
+            startAngle = 0f,
+            sweepAngle = 360f,
+            useCenter = false,
+            style = Stroke(width = strokeWidth.toPx(), cap = StrokeCap.Round),
+        )
+        drawArc(
+            color = color,
+            startAngle = angle,
+            sweepAngle = 110f,
+            useCenter = false,
+            style = Stroke(width = strokeWidth.toPx(), cap = StrokeCap.Round),
+        )
+    }
+}
+
+@Composable
+fun MonochromeToastOverlay(
     message: String,
+    onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(
         modifier = modifier
             .fillMaxSize()
             .navigationBarsPadding()
-            .padding(horizontal = 22.dp, vertical = 24.dp),
+            .padding(horizontal = 18.dp, vertical = 22.dp),
         contentAlignment = Alignment.BottomCenter,
     ) {
         AnimatedVisibility(
             visible = message.isNotEmpty(),
-            enter = fadeIn() + slideInVertically { it / 2 },
-            exit = fadeOut() + slideOutVertically { it / 2 },
+            enter = fadeIn(tween(180)) + slideInVertically { it / 2 },
+            exit = fadeOut(tween(220)) + slideOutVertically { it / 2 },
         ) {
-            val shape = RoundedCornerShape(JustMangaTokens.RadiusControl)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(shape)
-                    .background(JustMangaTokens.InkElevated)
-                    .border(1.dp, JustMangaTokens.HairlineStrong, shape),
+                    .clip(JmRadii.CtrlShape)
+                    .background(JmColors.BgPanel)
+                    .border(1.dp, JmColors.LineStrong, JmRadii.CtrlShape)
+                    .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                JmText(
+                    text = message,
+                    style = TextStyle(
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = JmColors.InkPrimary,
+                    ),
+                    maxLines = 2,
+                    modifier = Modifier.weight(1f),
+                )
                 Box(
                     modifier = Modifier
-                        .width(3.dp)
-                        .height(44.dp)
-                        .background(JustMangaTokens.Crimson),
+                        .size(28.dp)
+                        .clip(JmRadii.InnerShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onDismiss,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    IconClose(color = JmColors.InkSecondary, size = 11.dp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun UpdateModal(
+    versionName: String,
+    notes: String,
+    onClose: () -> Unit,
+    onDownload: () -> Unit,
+    onIgnore: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.84f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClose,
+            )
+            .padding(horizontal = 24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .width(316.dp)
+                .clip(JmRadii.CtrlShape)
+                .background(JmColors.BgWell)
+                .border(1.dp, JmColors.LineStrong, JmRadii.CtrlShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
                 )
-                Text(
-                    text = message,
-                    color = JustMangaTokens.PaperWhite,
-                    fontSize = 13.sp,
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                JmText(
+                    text = "发现新版本",
+                    style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold, color = JmColors.InkSecondary),
+                )
+                JmText(
+                    text = versionName,
+                    style = TextStyle(
+                        fontSize = 18.5.sp,
+                        fontWeight = FontWeight.Black,
+                        color = JmColors.InkPrimary,
+                        fontFeatureSettings = "tnum",
+                    ),
+                )
+            }
+            JmText(
+                text = notes.trim().ifEmpty { "常规修复与体验优化" },
+                style = TextStyle(
+                    fontSize = 14.sp,
+                    lineHeight = 22.5.sp,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    color = JmColors.InkSecondary,
+                ),
+            )
+            Column(
+                modifier = Modifier.padding(top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                SolidPrimaryButton(
+                    text = "前往下载",
+                    onClick = onDownload,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                SolidConcreteButton(
+                    text = "忽略此版本",
+                    onClick = onIgnore,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -258,67 +660,257 @@ fun EditorialToastOverlay(
 }
 
 /**
- * Minimal crisp binary toggle switch matching the dark crimson palette.
+ * Unified auto-hiding draggable right-edge fast scrubber for ScrollState.
  */
 @Composable
-fun EditorialSwitch(
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
+fun BoxScope.ColumnFastScrubber(
+    scrollState: ScrollState,
+    bottomInset: Dp,
 ) {
-    val thumbProgress by animateFloatAsState(
-        targetValue = if (checked) 1f else 0f,
-        animationSpec = JustMangaTokens.SpringCrispFloat,
-        label = "switchThumb",
-    )
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
-    val trackShape = RoundedCornerShape(14.dp)
-    val thumbShape = RoundedCornerShape(10.dp)
-
-    Box(
-        modifier = modifier
-            .width(46.dp)
-            .height(26.dp)
-            .clip(trackShape)
-            .background(if (checked) JustMangaTokens.Crimson else JustMangaTokens.InkElevated)
-            .border(
-                width = 1.dp,
-                color = if (checked) JustMangaTokens.Crimson else JustMangaTokens.HairlineStrong,
-                shape = trackShape,
-            )
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onCheckedChange(!checked)
-            }
-            .padding(3.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Box(
-            modifier = Modifier
-                .offset { IntOffset((thumbProgress * 20.dp.toPx()).roundToInt(), 0) }
-                .width(20.dp)
-                .height(20.dp)
-                .clip(thumbShape)
-                .background(if (checked) JustMangaTokens.PaperWhite else JustMangaTokens.InkSub),
-        )
+    val thresholdPx = with(density) { 24.dp.toPx() }
+    val scrollable by remember { derivedStateOf { scrollState.maxValue > thresholdPx } }
+    val ratio by remember {
+        derivedStateOf {
+            if (scrollState.maxValue > 0) (scrollState.value.toFloat() / scrollState.maxValue.toFloat()).coerceIn(0f, 1f)
+            else 0f
+        }
     }
+    FastScrubberOverlay(
+        scrollable = scrollable,
+        isScrolling = scrollState.isScrollInProgress,
+        scrollRatio = ratio,
+        bottomInset = bottomInset,
+        tipLabel = { r -> "${(r * 100f + 0.5f).toInt()}%" },
+        onHapticLight = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
+        onScrubToRatio = { r ->
+            val target = (r * scrollState.maxValue).roundToInt().coerceIn(0, scrollState.maxValue)
+            scope.launch { scrollState.scrollTo(target) }
+        },
+    )
 }
 
 /**
- * Standard 1dp hairline rule with optional horizontal inset.
+ * Unified auto-hiding draggable right-edge fast scrubber for LazyListState.
  */
 @Composable
-fun HairlineDivider(
-    modifier: Modifier = Modifier,
-    color: Color = JustMangaTokens.Hairline,
+fun BoxScope.LazyListFastScrubber(
+    listState: LazyListState,
+    totalItems: Int,
+    bottomInset: Dp,
+    tipLabelForRatio: (Float) -> String,
 ) {
-    Spacer(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(1.dp)
-            .background(color),
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val thresholdPx = with(density) { 24.dp.toPx() }
+    val metrics by remember(totalItems) {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            val visible = layout.visibleItemsInfo
+            if (totalItems <= 0 || visible.isEmpty()) return@derivedStateOf Pair(false, 0f)
+            val avgItemH = visible.map { it.size }.average().toFloat().coerceAtLeast(1f)
+            val estTotalH = avgItemH * totalItems + layout.beforeContentPadding + layout.afterContentPadding
+            val viewportH = (layout.viewportEndOffset - layout.viewportStartOffset).toFloat().coerceAtLeast(1f)
+            val maxScroll = (estTotalH - viewportH).coerceAtLeast(0f)
+            if (maxScroll <= thresholdPx) return@derivedStateOf Pair(false, 0f)
+            val curScroll = listState.firstVisibleItemIndex * avgItemH + listState.firstVisibleItemScrollOffset
+            Pair(true, (curScroll / maxScroll).coerceIn(0f, 1f))
+        }
+    }
+    FastScrubberOverlay(
+        scrollable = metrics.first,
+        isScrolling = listState.isScrollInProgress,
+        scrollRatio = metrics.second,
+        bottomInset = bottomInset,
+        tipLabel = tipLabelForRatio,
+        onHapticLight = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
+        onScrubToRatio = { r ->
+            if (totalItems > 0) {
+                val idx = (r * (totalItems - 1)).roundToInt().coerceIn(0, totalItems - 1)
+                scope.launch { listState.scrollToItem(idx) }
+            }
+        },
     )
+}
+
+/**
+ * Unified auto-hiding draggable right-edge fast scrubber for LazyGridState.
+ */
+@Composable
+fun BoxScope.LazyGridFastScrubber(
+    gridState: LazyGridState,
+    totalItems: Int,
+    columns: Int = 3,
+    bottomInset: Dp,
+    tipLabelForRatio: (Float) -> String,
+) {
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val thresholdPx = with(density) { 24.dp.toPx() }
+    val metrics by remember(totalItems, columns) {
+        derivedStateOf {
+            val layout = gridState.layoutInfo
+            val visible = layout.visibleItemsInfo
+            if (totalItems <= 0 || visible.isEmpty()) return@derivedStateOf Pair(false, 0f)
+            val totalRows = (totalItems + columns - 1) / columns
+            val avgRowH = visible.map { it.size.height }.average().toFloat().coerceAtLeast(1f) +
+                layout.mainAxisItemSpacing.toFloat()
+            val estTotalH = avgRowH * totalRows + layout.beforeContentPadding + layout.afterContentPadding
+            val viewportH = (layout.viewportEndOffset - layout.viewportStartOffset).toFloat().coerceAtLeast(1f)
+            val maxScroll = (estTotalH - viewportH).coerceAtLeast(0f)
+            if (maxScroll <= thresholdPx) return@derivedStateOf Pair(false, 0f)
+            val firstRow = gridState.firstVisibleItemIndex / columns
+            val curScroll = firstRow * avgRowH + gridState.firstVisibleItemScrollOffset
+            Pair(true, (curScroll / maxScroll).coerceIn(0f, 1f))
+        }
+    }
+    FastScrubberOverlay(
+        scrollable = metrics.first,
+        isScrolling = gridState.isScrollInProgress,
+        scrollRatio = metrics.second,
+        bottomInset = bottomInset,
+        tipLabel = tipLabelForRatio,
+        onHapticLight = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
+        onScrubToRatio = { r ->
+            if (totalItems > 0) {
+                val totalRows = (totalItems + columns - 1) / columns
+                val targetRow = (r * (totalRows - 1).coerceAtLeast(0)).roundToInt()
+                val idx = (targetRow * columns).coerceIn(0, totalItems - 1)
+                scope.launch { gridState.scrollToItem(idx) }
+            }
+        },
+    )
+}
+
+@Composable
+private fun BoxScope.FastScrubberOverlay(
+    scrollable: Boolean,
+    isScrolling: Boolean,
+    scrollRatio: Float,
+    bottomInset: Dp,
+    tipLabel: (Float) -> String,
+    onHapticLight: () -> Unit,
+    onScrubToRatio: (Float) -> Unit,
+) {
+    if (!scrollable) return
+
+    var dragging by remember { mutableStateOf(false) }
+    var dragRatio by remember { mutableFloatStateOf(scrollRatio) }
+    var recentlyScrolled by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isScrolling, dragging) {
+        if (isScrolling || dragging) {
+            recentlyScrolled = true
+        } else if (recentlyScrolled) {
+            delay(1100L)
+            recentlyScrolled = false
+        }
+    }
+
+    val shown = dragging || recentlyScrolled
+    val vis by animateFloatAsState(
+        targetValue = if (shown) 1f else 0f,
+        animationSpec = if (shown) {
+            spring(stiffness = 460f, dampingRatio = Spring.DampingRatioNoBouncy)
+        } else {
+            tween(durationMillis = 320)
+        },
+        label = "scrubberVis",
+    )
+
+    if (!shown && vis < 0.02f) return
+
+    val activeRatio = if (dragging) dragRatio else scrollRatio
+    val thumbH = 42.dp
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .matchParentSize()
+            .padding(top = 10.dp, bottom = bottomInset + 10.dp),
+    ) {
+        val density = LocalDensity.current
+        val trackHDp = maxHeight.coerceAtLeast(120.dp)
+        val usablePx = with(density) { (trackHDp - thumbH).coerceAtLeast(1.dp).toPx() }
+        val thumbYPx = (activeRatio.coerceIn(0f, 1f) * usablePx).roundToInt()
+
+        if (dragging) {
+            val label = tipLabel(activeRatio)
+            if (label.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset { IntOffset(-with(density) { 28.dp.roundToPx() }, thumbYPx) }
+                        .graphicsLayer { alpha = vis }
+                        .clip(JmRadii.CtrlShape)
+                        .background(JmColors.BgPanel)
+                        .border(1.dp, JmColors.LineStrong, JmRadii.CtrlShape)
+                        .padding(horizontal = 12.dp, vertical = 6.5.dp),
+                ) {
+                    JmText(
+                        text = label,
+                        style = TextStyle(
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = JmColors.InkPrimary,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .width(24.dp)
+                .height(trackHDp)
+                .graphicsLayer { alpha = vis }
+                .pointerInput(usablePx) {
+                    detectVerticalDragGestures(
+                        onDragStart = { offset ->
+                            dragging = true
+                            onHapticLight()
+                            val r = ((offset.y - with(density) { thumbH.toPx() / 2f }) / usablePx).coerceIn(0f, 1f)
+                            dragRatio = r
+                            onScrubToRatio(r)
+                        },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            val r = (dragRatio + dragAmount / usablePx).coerceIn(0f, 1f)
+                            dragRatio = r
+                            onScrubToRatio(r)
+                        },
+                        onDragEnd = { dragging = false },
+                        onDragCancel = { dragging = false },
+                    )
+                },
+        ) {
+            if (dragging) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 3.5.dp)
+                        .width(1.5.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(JmColors.LineStrong),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 2.dp)
+                    .offset { IntOffset(0, thumbYPx) }
+                    .width(if (dragging) 5.dp else 3.dp)
+                    .height(thumbH)
+                    .clip(JmRadii.InnerShape)
+                    .background(if (dragging) JmColors.Accent else JmColors.InkTertiary),
+            )
+        }
+    }
 }

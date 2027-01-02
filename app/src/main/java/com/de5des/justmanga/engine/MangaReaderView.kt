@@ -884,6 +884,8 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
       val rv = RecyclerView(context).apply {
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         setBackgroundColor(Color.BLACK)
+        isVerticalScrollBarEnabled = false
+        isHorizontalScrollBarEnabled = false
         itemAnimator = null
         setItemViewCacheSize(6)
         layoutManager = LinearLayoutManager(context, RecyclerView.VERTICAL, false)
@@ -1212,13 +1214,13 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
 
     private val dp = resources.displayMetrics.density
     private val nextBtnBg = GradientDrawable().apply {
-      setColor(Color.parseColor("#E11D2E"))
-      cornerRadius = 4f * dp
+      setColor(Color.parseColor("#0A0A0A"))
+      setStroke((1.2f * dp).toInt().coerceAtLeast(1), Color.parseColor("#FFFFFF"))
+      cornerRadius = 5f * dp
     }
     private val endBtnBg = GradientDrawable().apply {
-      setColor(Color.parseColor("#18181D"))
-      setStroke((1 * dp).toInt().coerceAtLeast(1), Color.parseColor("#33FFFFFF"))
-      cornerRadius = 4f * dp
+      setColor(Color.parseColor("#171717"))
+      cornerRadius = 5f * dp
     }
 
     override fun getItemCount(): Int = tileModel.slotCount() + 1
@@ -1230,7 +1232,7 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
         val root = LinearLayout(parent.context).apply {
           orientation = LinearLayout.VERTICAL
           gravity = Gravity.CENTER_HORIZONTAL
-          setBackgroundColor(Color.parseColor("#08080A"))
+          setBackgroundColor(Color.parseColor("#000000"))
           setPadding((24 * dp).toInt(), (42 * dp).toInt(), (24 * dp).toInt(), (64 * dp).toInt())
           layoutParams = RecyclerView.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1238,7 +1240,7 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
           )
         }
         val rule = View(parent.context).apply {
-          setBackgroundColor(Color.parseColor("#26FFFFFF"))
+          setBackgroundColor(Color.parseColor("#1F1F1F"))
           layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             (1 * dp).toInt().coerceAtLeast(1),
@@ -1247,8 +1249,9 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
           }
         }
         val kicker = TextView(parent.context).apply {
-          setTextColor(Color.parseColor("#6D6B67"))
+          setTextColor(Color.parseColor("#808080"))
           setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+          setTypeface(typeface, android.graphics.Typeface.BOLD)
           gravity = Gravity.CENTER
           layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1258,8 +1261,9 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
           }
         }
         val title = TextView(parent.context).apply {
-          setTextColor(Color.parseColor("#F4F2EE"))
+          setTextColor(Color.parseColor("#FFFFFF"))
           setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+          setTypeface(typeface, android.graphics.Typeface.BOLD)
           gravity = Gravity.CENTER
           layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1269,8 +1273,9 @@ class MangaReaderView(context: Context) : FrameLayout(context) {
           }
         }
         val btn = TextView(parent.context).apply {
-          setTextColor(Color.parseColor("#F4F2EE"))
+          setTextColor(Color.parseColor("#FFFFFF"))
           setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+          setTypeface(typeface, android.graphics.Typeface.BOLD)
           gravity = Gravity.CENTER
           setPadding((26 * dp).toInt(), (13 * dp).toInt(), (26 * dp).toInt(), (13 * dp).toInt())
           layoutParams = LinearLayout.LayoutParams(

@@ -1,69 +1,63 @@
 package com.de5des.justmanga.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.de5des.justmanga.BuildConfig
 import com.de5des.justmanga.data.MangaModelHelpers
 import com.de5des.justmanga.data.ReadMode
-import com.de5des.justmanga.ui.components.EditorialSwitch
-import com.de5des.justmanga.ui.components.HairlineDivider
+import com.de5des.justmanga.ui.components.BackIconButton
+import com.de5des.justmanga.ui.components.ColumnFastScrubber
+import com.de5des.justmanga.ui.components.ConcreteTextField
+import com.de5des.justmanga.ui.components.DualConcreteToggle
 import com.de5des.justmanga.ui.components.IconArrowRight
-import com.de5des.justmanga.ui.components.IconBack
-import com.de5des.justmanga.ui.components.IconFolder
+import com.de5des.justmanga.ui.components.InsetRule
+import com.de5des.justmanga.ui.components.JmText
 import com.de5des.justmanga.ui.components.ReadingModeRail
-import com.de5des.justmanga.ui.components.pressScaleClickable
+import com.de5des.justmanga.ui.components.SolidConcreteButton
+import com.de5des.justmanga.ui.components.SolidPrimaryButton
 import com.de5des.justmanga.ui.state.AppUiState
-import com.de5des.justmanga.ui.theme.JustMangaTokens
+import com.de5des.justmanga.ui.theme.JmColors
+import com.de5des.justmanga.ui.theme.JmType
+import kotlin.math.max
 
 @Composable
 fun SettingsScreen(
     state: AppUiState,
     onBack: () -> Unit,
-    onDownloadUpdate: () -> Unit,
     onToggleDirEditor: () -> Unit,
     onDirInputChange: (String) -> Unit,
     onApplyDir: () -> Unit,
@@ -73,387 +67,319 @@ fun SettingsScreen(
     onSetVolumeKeys: (Boolean) -> Unit,
     onScrapeAll: () -> Unit,
     onClearCache: () -> Unit,
-    onCheckUpdateManual: () -> Unit,
+    onTapVersionRow: () -> Unit,
 ) {
+    val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 8.dp
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
+    val bottomPad = max(navBottom.value, imeBottom.value).dp + 36.dp
+
     val hasUpdate = state.hasPendingUpdate()
     val haptics = LocalHapticFeedback.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val scrollState = rememberScrollState()
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(JustMangaTokens.InkBg)
-            .statusBarsPadding(),
+            .background(JmColors.BgPure),
     ) {
-        // Minimal top bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .semantics { contentDescription = "返回书架" }
-                    .pressScaleClickable(pressedScale = 0.88f) { onBack() },
-                contentAlignment = Alignment.Center,
-            ) {
-                IconBack(color = JustMangaTokens.PaperWhite)
-            }
-            Text(
-                text = "设置",
-                color = JustMangaTokens.PaperWhite,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.ExtraBold,
-            )
-        }
-
-        HairlineDivider(modifier = Modifier.padding(horizontal = JustMangaTokens.PagePaddingH))
-
-        // Ultra-minimal single-screen 6-row checklist
+        // Minimal Header Bar (Just Seen alignment)
         Column(
             modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = JustMangaTokens.PagePaddingH)
-                .padding(top = 12.dp, bottom = 32.dp),
+                .fillMaxWidth()
+                .background(JmColors.BgPure)
+                .padding(top = topInset),
         ) {
-            // Optional slim update notice when a newer release exists
-            if (hasUpdate) {
-                val shape = RoundedCornerShape(JustMangaTokens.RadiusControl)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 12.dp)
-                        .clip(shape)
-                        .background(JustMangaTokens.CrimsonTint)
-                        .border(1.dp, JustMangaTokens.Crimson.copy(alpha = 0.45f), shape)
-                        .pressScaleClickable(pressedScale = 0.985f, haptic = HapticFeedbackType.TextHandleMove) {
-                            onDownloadUpdate()
-                        },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(3.dp)
-                            .height(48.dp)
-                            .background(JustMangaTokens.Crimson),
-                    )
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "新版本 v${state.latestVersionName}",
-                            style = JustMangaTokens.MonoTabular,
-                            color = JustMangaTokens.PaperWhite,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "下载更新 →",
-                            color = JustMangaTokens.Crimson,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                BackIconButton(onClick = onBack, description = "返回书架")
+                JmText(text = "设置", style = JmType.H2)
             }
+            InsetRule()
+        }
 
-            // 1 / Dedicated library directory (collapsed by default; tap to edit or pick via system picker)
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(58.dp)
-                        .clickable {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(JmColors.BgPure),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = bottomPad),
+            ) {
+                // Row 1: Dedicated library directory (collapsed by default)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    SettingsRow(
+                        title = "漫画目录",
+                        onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onToggleDirEditor()
                         },
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "漫画目录",
-                        color = JustMangaTokens.PaperWhite,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        text = MangaModelHelpers.shortenDirLabel(state.libraryDir),
-                        fontFamily = FontFamily.Monospace,
-                        color = JustMangaTokens.InkMuted,
-                        fontSize = 12.5.sp,
-                        textAlign = TextAlign.End,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                AnimatedVisibility(
-                    visible = state.dirEditorOpen,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(bottom = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        val fieldShape = RoundedCornerShape(JustMangaTokens.RadiusControl)
-                        Box(
+                        JmText(
+                            text = MangaModelHelpers.shortenDirLabel(state.libraryDir),
+                            style = TextStyle(
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = JmColors.InkTertiary,
+                                textAlign = TextAlign.End,
+                            ),
+                            maxLines = 1,
+                        )
+                    }
+
+                    if (state.dirEditorOpen) {
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(42.dp)
-                                .clip(fieldShape)
-                                .background(JustMangaTokens.InkSurface)
-                                .border(1.dp, JustMangaTokens.HairlineStrong, fieldShape)
-                                .padding(horizontal = 12.dp),
-                            contentAlignment = Alignment.CenterStart,
+                                .padding(bottom = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            if (state.libraryDirInput.isEmpty()) {
-                                Text(
-                                    text = "/storage/emulated/0/Just Manga",
-                                    fontFamily = FontFamily.Monospace,
-                                    color = JustMangaTokens.InkMuted,
-                                    fontSize = 13.sp,
-                                )
-                            }
-                            BasicTextField(
+                            ConcreteTextField(
                                 value = state.libraryDirInput,
                                 onValueChange = onDirInputChange,
-                                singleLine = true,
-                                cursorBrush = SolidColor(JustMangaTokens.Crimson),
-                                textStyle = TextStyle(
-                                    color = JustMangaTokens.PaperWhite,
-                                    fontSize = 13.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                ),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                keyboardActions = KeyboardActions(onDone = {
+                                placeholder = "/storage/emulated/0/Just Manga",
+                                onImeAction = {
                                     keyboard?.hide()
                                     onApplyDir()
-                                }),
+                                },
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(40.dp)
-                                    .clip(fieldShape)
-                                    .background(JustMangaTokens.Crimson)
-                                    .pressScaleClickable(pressedScale = 0.98f, haptic = HapticFeedbackType.TextHandleMove) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                SolidPrimaryButton(
+                                    text = "保存",
+                                    onClick = {
                                         keyboard?.hide()
                                         onApplyDir()
                                     },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "保存",
-                                    color = JustMangaTokens.PaperWhite,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    contentPadding = PaddingValues(vertical = 11.dp),
+                                    modifier = Modifier.weight(1f),
                                 )
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .height(40.dp)
-                                    .clip(fieldShape)
-                                    .background(JustMangaTokens.InkSurface)
-                                    .border(1.dp, JustMangaTokens.HairlineStrong, fieldShape)
-                                    .pressScaleClickable(pressedScale = 0.98f) {
+                                SolidConcreteButton(
+                                    text = "选择",
+                                    onClick = {
                                         keyboard?.hide()
                                         onPickDirectory()
-                                    }
-                                    .padding(horizontal = 14.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                IconFolder(color = JustMangaTokens.PaperWhite, size = 15.dp)
-                                Text(
-                                    text = "选择",
-                                    color = JustMangaTokens.PaperWhite,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
                                 )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .height(40.dp)
-                                    .clip(fieldShape)
-                                    .background(JustMangaTokens.InkSurface)
-                                    .border(1.dp, JustMangaTokens.HairlineStrong, fieldShape)
-                                    .pressScaleClickable(pressedScale = 0.98f) {
+                                SolidConcreteButton(
+                                    text = "默认",
+                                    textColor = JmColors.InkSecondary,
+                                    onClick = {
                                         keyboard?.hide()
                                         onResetDefaultDir()
-                                    }
-                                    .padding(horizontal = 16.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "默认",
-                                    color = JustMangaTokens.InkSub,
-                                    fontSize = 13.5.sp,
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
+                                )
+                            }
+                        }
+                    }
+                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(JmColors.LineHair))
+                }
+
+                // Row 2: Default reading mode
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(60.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    JmText(
+                        text = "默认模式",
+                        style = TextStyle(fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = JmColors.InkPrimary),
+                    )
+                    ReadingModeRail(
+                        active = state.defaultMode,
+                        onSelect = onSetDefaultMode,
+                        height = 34.dp,
+                        compact = true,
+                        modifier = Modifier.width(166.dp),
+                    )
+                }
+                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(JmColors.LineHair))
+
+                // Row 3: Hardware volume keys (5dp/3dp monochrome dual toggle, zero pill switch)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(60.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    JmText(
+                        text = "音量键翻页",
+                        style = TextStyle(fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = JmColors.InkPrimary),
+                    )
+                    DualConcreteToggle(
+                        leftLabel = "关",
+                        rightLabel = "开",
+                        rightActive = state.volumeKeys,
+                        onSelectLeft = { onSetVolumeKeys(false) },
+                        onSelectRight = { onSetVolumeKeys(true) },
+                        height = 34.dp,
+                        modifier = Modifier.width(104.dp),
+                    )
+                }
+                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(JmColors.LineHair))
+
+                // Row 4: One-tap Bangumi scrape all
+                SettingsRow(
+                    title = "刮削全部信息",
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onScrapeAll()
+                    },
+                ) {
+                    JmText(
+                        text = if (state.scrapeAllActive) {
+                            "${MangaModelHelpers.pad2(state.scrapeAllIndex + 1)} / ${MangaModelHelpers.pad2(state.scrapeAllTotal)}"
+                        } else {
+                            "${state.series.size} 部"
+                        },
+                        style = TextStyle(
+                            fontSize = 13.sp,
+                            fontWeight = if (state.scrapeAllActive) FontWeight.Bold else FontWeight.SemiBold,
+                            color = if (state.scrapeAllActive) JmColors.InkPrimary else JmColors.InkTertiary,
+                            fontFeatureSettings = "tnum",
+                        ),
+                    )
+                }
+                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(JmColors.LineHair))
+
+                // Row 5: Clear cover & temp cache
+                SettingsRow(
+                    title = "清理缓存",
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClearCache()
+                    },
+                ) {
+                    IconArrowRight(color = JmColors.InkTertiary)
+                }
+                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(JmColors.LineHair))
+
+                // Row 6: Version & Update Check (Just Seen quiet pure-white dot & modal)
+                SettingsRow(
+                    title = "版本",
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onTapVersionRow()
+                    },
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        when {
+                            hasUpdate -> {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(JmColors.Accent),
+                                )
+                                JmText(
+                                    text = "新版本 ${state.latestVersionName}",
+                                    style = TextStyle(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = JmColors.InkPrimary,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                )
+                            }
+                            state.updateChecking -> {
+                                JmText(
+                                    text = "检查中...",
+                                    style = TextStyle(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = JmColors.InkTertiary,
+                                    ),
+                                )
+                            }
+                            else -> {
+                                JmText(
+                                    text = BuildConfig.APP_VERSION_NAME,
+                                    style = TextStyle(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = JmColors.InkTertiary,
+                                        fontFeatureSettings = "tnum",
+                                    ),
                                 )
                             }
                         }
                     }
                 }
-            }
-            HairlineDivider()
 
-            // 2 / Default reading mode
-            Row(
-                modifier = Modifier.fillMaxWidth().height(58.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "默认模式",
-                    color = JustMangaTokens.PaperWhite,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                ReadingModeRail(
-                    active = state.defaultMode,
-                    onSelect = onSetDefaultMode,
-                    height = 32.dp,
-                    compact = true,
-                    modifier = Modifier.width(162.dp),
-                )
-            }
-            HairlineDivider()
-
-            // 3 / Hardware volume key paging
-            Row(
-                modifier = Modifier.fillMaxWidth().height(58.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "音量键翻页",
-                    color = JustMangaTokens.PaperWhite,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                EditorialSwitch(
-                    checked = state.volumeKeys,
-                    onCheckedChange = onSetVolumeKeys,
-                )
-            }
-            HairlineDivider()
-
-            // 4 / One-tap Bangumi scrape all
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(58.dp)
-                    .clickable {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onScrapeAll()
-                    },
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "刮削全部信息",
-                    color = JustMangaTokens.PaperWhite,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Text(
-                    text = if (state.scrapeAllActive) {
-                        "${MangaModelHelpers.pad2(state.scrapeAllIndex + 1)} / ${MangaModelHelpers.pad2(state.scrapeAllTotal)}"
-                    } else {
-                        "${MangaModelHelpers.pad2(state.series.size)} 部"
-                    },
-                    style = JustMangaTokens.MonoTabular,
-                    color = if (state.scrapeAllActive) JustMangaTokens.Crimson else JustMangaTokens.InkMuted,
-                    fontSize = 12.5.sp,
-                    fontWeight = if (state.scrapeAllActive) FontWeight.Bold else FontWeight.Normal,
-                )
-            }
-            HairlineDivider()
-
-            // 5 / Clear cache
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(58.dp)
-                    .clickable {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onClearCache()
-                    },
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "清理缓存",
-                    color = JustMangaTokens.PaperWhite,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                IconArrowRight(color = JustMangaTokens.InkMuted)
-            }
-            HairlineDivider()
-
-            // 6 / Version & manual update check
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(58.dp)
-                    .clickable {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onCheckUpdateManual()
-                    },
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "版本",
-                    color = JustMangaTokens.PaperWhite,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                // Subtle Attribution
+                Column(
+                    modifier = Modifier.padding(top = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (hasUpdate) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(JustMangaTokens.Crimson),
-                        )
-                    }
-                    Text(
-                        text = when {
-                            state.updateChecking -> "检查中..."
-                            hasUpdate -> state.latestVersionName
-                            else -> BuildConfig.APP_VERSION_NAME
-                        },
-                        style = JustMangaTokens.MonoTabular,
-                        color = if (hasUpdate) JustMangaTokens.Crimson else JustMangaTokens.InkMuted,
-                        fontSize = 12.5.sp,
-                        fontWeight = if (hasUpdate) FontWeight.Bold else FontWeight.Normal,
+                    JmText(
+                        text = "漫画元数据与封面自动刮削来自 Bangumi 番组计划公开 API。",
+                        style = TextStyle(
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = JmColors.InkMuted,
+                        ),
                     )
                 }
             }
+
+            ColumnFastScrubber(
+                scrollState = scrollState,
+                bottomInset = navBottom,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsRow(
+    title: String,
+    onClick: () -> Unit,
+    trailing: @Composable () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed = interaction.collectIsPressedAsState().value
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(60.dp)
+            .background(if (pressed) JmColors.BgWell else JmColors.BgPure)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        JmText(
+            text = title,
+            style = TextStyle(fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = JmColors.InkPrimary),
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .padding(start = 12.dp),
+        ) {
+            trailing()
         }
     }
 }

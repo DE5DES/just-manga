@@ -3,6 +3,14 @@
 All notable changes to **Just Manga** are documented in this file.
 This project uses **UTC CalVer** (`YYYY.MM.DD-HHMMZ`).
 
+## [2027.01.02-0852Z]
+
+### Changed
+- **Extreme Pure-Monochrome Redesign & Zero Material3**: Removed `androidx.compose.material3` completely and rebuilt every screen and control in pure `compose.foundation` around absolute `#000000` black, `#FFFFFF` white, neutral gray steps, 3 micro-rounded radii (`4dp / 5dp / 3dp`), elevated phone default system typography (`tnum`), and `1.9–2.1dp` hand-drawn rounded line icons — leaving colorful manga covers and pages as the sole color on screen.
+- **Frameless Library, Scroll Retention & Fast Scrubber**: Replaced the legacy wordmark header with a centered symmetric `JUST MANGA` system-font masthead (tap to scroll to top), added 3-column cover wall / list view switching, frameless `全部 / 在读 / 已读` filtering with Bangumi genre chips, a slim `42dp` monochrome continue-reading strip, exact scroll-position retention when returning from Detail/Settings, and a unified auto-hiding draggable right-edge fast scrubber across all scrollable views.
+- **Solid Pure-Black Reader HUD & Clean Settings**: Upgraded the reader HUD to 100% solid `#000000` surfaces with monochrome RTL-aware progress controls and purged legacy red/warm tints from `MangaReaderView` webtoon footers; replaced Settings' pill switch with a `5dp/3dp` monochrome dual toggle and added a pure-monochrome update modal.
+- **New Pure-Monochrome Woodcut Icon**: Shipped the new high-contrast `#000000 / #FFFFFF` "bony hand peeling back a manga page" icon across adaptive, round, monochrome themed, and Android 12+ splash assets.
+
 ## [2027.01.01-1826Z]
 
 ### Changed

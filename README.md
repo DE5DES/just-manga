@@ -46,7 +46,7 @@ Just Manga 追求极端简洁与极致翻页速度：没有在线图源插件、
   - 接入 [Bangumi（番组计划）](https://bgm.tv) v0 二段详情接口，支持缺项自动刮削、详情页单本刮削、设置页**一键刮削全部漫画**，完整更新**标题、作者、类型、简介与高清封面**并离线持久化缓存到本地，断网完全不影响扫描与阅读。
 - **静默自动 + 手动检查更新**：
   - 启动后静默检查 GitHub Releases 最新版本（优先通过 `/releases/latest` 跳转零限流探测，每 24 小时最多一次，失败零打扰）。
-  - 检测到新版时仅在书架「设置」按钮右上角亮一颗极小红点；设置页支持随时点击版本号手动检查并一键下载最新安装包。
+  - 检测到新版时仅在书架「设置」按钮右上角亮一颗极小纯白微点；设置页支持随时点击版本号查看更新说明并一键下载最新安装包。
 
 ---
 
@@ -106,7 +106,7 @@ E5:08:2E:6B:1E:EF:D2:E4:3B:14:B0:6E:3B:12:CB:34:39:7C:41:9D:75:28:CA:5B:06:FB:C7
 
 ## 技术架构与从源码构建
 
-- **UI 与状态管理**：纯原生 Kotlin + Jetpack Compose（`app/src/main/java/com/de5des/justmanga/ui/`），实现 3 列虚拟化书架、极简详情页、一屏 6 行设置页、零依赖 LRU 封面加载器、定制几何矢量图标与全屏沉浸式阅读 HUD，无任何重型跨端运行时与冗余第三方库，R8 签名 `arm64-v8a` APK 仅约 **4.2 MB**。
+- **UI 与状态管理**：纯原生 Kotlin + Jetpack Compose（纯 `compose.foundation`，零 Material3，`app/src/main/java/com/de5des/justmanga/ui/`），贯彻极端纯黑白无框极简设计，实现 3 列虚拟化封面墙/列表视图切换、无框筛选、自动隐现快速滑动轴、极简详情页、一屏 6 行设置页、零依赖 LRU 封面加载器、定制手绘线稿图标与 100% 实色纯黑阅读 HUD，R8 签名 `arm64-v8a` APK 仅约 **4.17 MB**。
 - **原生阅读与解码引擎**：纯 Kotlin 原生 `MangaReaderView`（`app/src/main/java/com/de5des/justmanga/engine/`，经 Compose `AndroidView` 直接托管）承载全格式并发解码、超长条漫切片、后台预解码 LRU 缓存池、条漫/分页手势缩放与音量键翻页。
 - **存储、刮削与更新**：`NativeStateStore` 热/冷/索引三文件原子落盘，零依赖 `HttpURLConnection` 实现 Bangumi 二段刮削与 GitHub 零限流检查更新（`app/src/main/java/com/de5des/justmanga/data/`）。
 
